@@ -21,7 +21,12 @@ def read_message() -> Optional[str]:
     return text
 
 
-def chat(reply):
+def chat(reply, *, voice=False, builtin=False):
+    if voice:
+        from voice.stt import prepare, read_voice
+        from voice.tts import speak
+        prepare()
+
     if isinstance(reply, ChatSession):
         try:
             reply.identity = Identity(SETTINGS)
@@ -31,7 +36,12 @@ def chat(reply):
 
     def show_reply(text: str) -> None:
         name = reply.identity.name if isinstance(reply, ChatSession) else "小羊"
-        print(f"{name}：{text}")
+        print(f"{name}：{text}", flush=True)
+        if voice:
+            try:
+                speak(text, builtin=builtin)
+            except ModelError as exc:
+                print(exc)
 
     def respond(text):
         if text == "/clear" and isinstance(reply, ChatSession):
@@ -42,7 +52,11 @@ def chat(reply):
         except ModelError as exc:
             return f"（{exc}）"
 
-    run_loop(receive=read_message, reply=respond, send=show_reply)
+    receive = read_message
+    if voice:
+        from functools import partial
+        receive = partial(read_voice, builtin=builtin)
+    run_loop(receive=receive, reply=respond, send=show_reply)
 
 
 def main() -> int:
@@ -52,19 +66,49 @@ def main() -> int:
     modes.add_argument("--cloud", action="store_true", help="使用百炼北京区，会上传对话，可能计费")
     modes.add_argument("--server", action="store_true", help="通过自有云服务器聊天，可能计费")
     modes.add_argument("--openai", action="store_true", help="使用官方 OpenAI API，消耗 API 额度")
+    modes.add_argument("--voice-test", action="store_true", help="离线测试麦克风、中文听写和扬声器")
+    parser.add_argument("--voice", action="store_true", help="Mac 本机听写和朗读，文字交给 OpenAI")
+    parser.add_argument("--builtin", action="store_true", help="指定 Mac 内置麦克风和扬声器")
+    parser.add_argument("--silent", action="store_true", help="配合 --voice-test 使用固定样本，不录音、不外放")
     args = parser.parse_args()
+    if args.silent and not args.voice_test:
+        parser.error("--silent 只能配合 --voice-test 使用")
+    if args.builtin and not (args.voice or args.voice_test):
+        parser.error("--builtin 需配合 --voice 或 --voice-test 使用")
+    if args.voice and (args.cloud or args.echo or args.server or args.voice_test):
+        parser.error("--voice 仅可单独使用或与 --openai 一起使用")
 
     try:
-        if args.echo:
+        if args.voice_test:
+            from voice.stt import listen, prepare
+            from voice.tts import speak
+            prepare()
+            if args.silent:
+                from voice.tts import silent_test
+                silent_test()
+                return 0
+            print("本地语音测试，不调用大模型。")
+            speak("你好，我是小羊。请按回车，然后说一句话。", builtin=args.builtin)
+            if input("回车开始录音，/exit 退出：").strip() == "/exit":
+                return 0
+            heard = listen(builtin=args.builtin)
+            if not heard:
+                print("没听清，请检查输入设备并重试。")
+                return 1
+            print(f"听到：{heard}")
+            speak("我听到你说，" + heard, builtin=args.builtin)
+        elif args.echo:
             print("小羊 · 复述测试（输入 /exit 退出）")
             chat(echo_reply)
-        elif args.openai:
+        elif args.openai or args.voice:
             model = OpenAIChat(api_key=developer_key())
             print(f"小羊 · OpenAI {model.model}（/clear 清空上下文，/exit 退出）")
             print("请仅在支持的地区使用。昵称、当前输入和最近 3 轮对话将发送给 OpenAI，消耗额度或计费。")
+            if args.voice:
+                print("Mac 本地语音模式。原始录音不上传，转写经你确认后发送。")
             if input("输入 OPENAI 确认，其他输入取消：").strip() != "OPENAI":
                 return 0
-            chat(model)
+            chat(model, voice=args.voice, builtin=args.builtin)
         elif args.server:
             url = os.getenv("LAMB_SERVER_URL", "").strip()
             model = RemoteChat(url, os.getenv("LAMB_DEVICE_TOKEN", "").strip())
