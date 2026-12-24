@@ -3,7 +3,7 @@ import os
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import main
 from agent.provider import CLOUD_MODEL, HISTORY_TURNS, MAX_INPUT, ModelError, QwenChat
@@ -26,7 +26,7 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(model("我的绿萝叫豆包。"), "好呀！")
         complete(conn, "豆包")
         self.assertEqual(model("它叫什么？"), "豆包")
-        https.assert_called_with("llm-test.cn-beijing.maas.aliyuncs.com", timeout=30)
+        https.assert_called_with("llm-test.cn-beijing.maas.aliyuncs.com", timeout=30, context=ANY)
         method, path, body, headers = conn.request.call_args.args
         self.assertEqual((method, path), ("POST", "/compatible-mode/v1/chat/completions"))
         self.assertEqual(headers["Authorization"], "Bearer test-key")
@@ -101,6 +101,7 @@ class ProviderTest(unittest.TestCase):
 
     @patch("agent.provider.HTTPSConnection")
     @patch.dict(os.environ, DASHSCOPE_API_KEY="test", DASHSCOPE_WORKSPACE_ID="ws-test")
+    @patch("main.SETTINGS", None)
     def test_cloud_requires_confirmation_and_clear_stays_local(self, https):
         with patch("sys.argv", ["main.py", "--cloud"]), redirect_stdout(StringIO()):
             with patch("builtins.input", return_value="取消"):
