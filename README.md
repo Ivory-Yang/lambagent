@@ -4,7 +4,44 @@
 
 小羊没有屏幕，不会移动，也没有触摸感知。它主要靠听和说来回应你，第一版暂不使用摄像头。
 
-> **开发中** · 当前目录只有项目说明，尚无可运行的程序。下文的对话示例和开发路线描述的是设计目标。
+> **开发中** · 当前可在终端与千问进行多轮文字对话。语音、性格切换和跨会话记忆仍是设计目标。
+
+## 在本机和小羊聊天
+
+在项目目录打开终端，使用 Python 3.9 或更高版本。Python 部分只依赖标准库。
+
+```sh
+python3 main.py
+```
+
+默认使用 **本机 Qwen3‑1.7B**，无需 API Key，也没有云端推理费。程序会启动只监听 `127.0.0.1` 的 llama.cpp 服务，通过 `/v1/chat/completions` 对话，正常退出时关闭服务。即使环境中已有云端密钥，也不会自动切到云端。
+
+- 输入 `/clear` 清空当前上下文，输入 `/exit` 退出。每次最多带上最近 3 轮成功对话，单次输入最多 500 个字符，回复上限 160 Token。程序不把对话写入文件。
+- 换到新机器时，Apple 芯片 Mac 先运行 `sh setup_local.sh`。首次安装需联网，从 [llama.cpp 官方发布页](https://github.com/ggml-org/llama.cpp/releases/tag/b13681) 和 [魔搭社区千问仓库](https://www.modelscope.cn/models/Qwen/Qwen3-1.7B-GGUF) 下载约 1.85 GB 文件到 `.local/`，校验 SHA-256。下载中断可重新运行安装脚本。
+- 其他平台可自行安装兼容的 `llama-server` 到 PATH，并将同一模型放到 `.local/Qwen3-1.7B-Q8_0.gguf`。本地推理使用运行程序的电脑资源，尚未在机器人主板上测试。
+- 只想测试输入输出时，运行 `python3 main.py --echo`。运行 `python3 -m unittest discover -s test -v` 可以离线测试代码。
+
+## 可选的百炼北京区 API
+
+使用云端时，当前输入和最近几轮对话会发给阿里云。**只想零调用费时，直接使用上面的本地模式。** 云端需要自己核实额度，程序无法读取账号的免费额度和停用开关状态。
+
+1. 在[百炼控制台](https://bailian.console.aliyun.com/)选择华北 2（北京），查看 [Workspace ID](https://help.aliyun.com/zh/model-studio/obtain-the-app-id-and-workspace-id) 并创建同一空间的 [API Key](https://help.aliyun.com/zh/model-studio/get-api-key/)。
+2. 在免费额度页查询 `qwen3.8-flash` 的剩余额度和到期时间。若只想试用，先开启[免费额度用完即停](https://help.aliyun.com/zh/model-studio/new-free-quota)，等配置生效再调用。如果没有额度或无法开启，请继续用本地模式。免费额度到期或耗尽后，默认按量计费。
+3. 在 Mac 的 zsh 终端依次执行以下命令。按提示在本机输入密钥，密钥不会显示在屏幕上。不要将密钥写进代码或发送到聊天中。
+
+```zsh
+(
+  read "DASHSCOPE_WORKSPACE_ID?北京区 Workspace ID："
+  read -s "DASHSCOPE_API_KEY?北京区 API Key："
+  echo
+  export DASHSCOPE_WORKSPACE_ID DASHSCOPE_API_KEY
+  python3 main.py --cloud
+)
+```
+
+4. 输入 `QWEN` 确认使用云端。程序通过[北京区专属域名](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)调用模型，关闭深度思考，不自动重试或切换模型。账号如已设置上述环境变量，可直接运行 `python3 main.py --cloud`。
+
+按[百炼价格表](https://help.aliyun.com/zh/model-studio/model-pricing)估算，北京区 `qwen3.8-flash` 每百万输入和输出 Token 分别为 0.8 元和 2.7 元。假设每轮含历史共输入 500 Token、输出 80 Token，1000 轮文字对话约 0.62 元。实际费用取决于上下文长度、模型用量和当期价格，不包含未来的语音服务。
 
 ## 同一件事，三种小羊
 
@@ -45,7 +82,7 @@
 
 ### 第一个多轮对话测试
 
-完成阶段 02 后，可以用下面两句话检查上下文是否生效。
+可用下面两句话检查上下文是否生效。
 
 > **你**　我给新买的绿萝取了个名字，叫豆包。我想把它放在窗台上。
 >
