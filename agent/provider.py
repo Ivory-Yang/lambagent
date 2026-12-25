@@ -1,16 +1,13 @@
 """机器人会话和文字模型接口。"""
 
 import json
-import re
 import ssl
 import sys
 from collections import deque
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from http.client import HTTPException, HTTPSConnection
 
 from agent.personality import Identity
 
-CLOUD_MODEL = "qwen3.8-flash"
-LOCAL_MODEL = "qwen3-1.7b"
 MAX_INPUT = 500
 HISTORY_TURNS = 3
 SYSTEM_PROMPT = (
@@ -90,18 +87,13 @@ class ChatCompletions(ChatSession):
 
     def _request(self, payload):
         # 直接连接指定主机，不跟随重定向，也不自动重试可能计费的请求。
-        if self.port is None:
-            connection = HTTPSConnection(self.host, timeout=30, context=tls_context())
-        else:
-            connection = HTTPConnection("127.0.0.1", self.port, timeout=60)
+        connection = HTTPSConnection(self.host, timeout=30, context=tls_context())
         try:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             connection.request("POST", self.path, body, self.headers)
             response = connection.getresponse()
             raw = response.read()
             if response.status != 200:
-                if response.status == 403 and b"AllocationQuota.FreeTierOnly" in raw:
-                    raise ModelError("百炼免费额度已用完或到期。请切回本地模式。")
                 if response.status in (401, 403):
                     raise ModelError("模型认证失败，请检查密钥、服务区域和模型权限。")
                 if response.status == 429:
@@ -116,46 +108,3 @@ class ChatCompletions(ChatSession):
             raise ModelError("无法连接模型或响应超时，请检查服务状态。") from None
         finally:
             connection.close()
-
-
-class QwenChat(ChatCompletions):
-    def __init__(self, *, port=None, workspace="", api_key=""):
-        super().__init__()
-        self.port = port
-        if port is not None:
-            self.model = LOCAL_MODEL
-            self.options = {
-                "max_tokens": 160, "temperature": 0.3,
-                "chat_template_kwargs": {"enable_thinking": False},
-            }
-            self.path = "/v1/chat/completions"
-            self.headers = {"Content-Type": "application/json"}
-        else:
-            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,62}", workspace):
-                raise ModelError("请设置北京区的 DASHSCOPE_WORKSPACE_ID。")
-            if not api_key or not api_key.isascii() or not api_key.isprintable() or " " in api_key:
-                raise ModelError("请检查北京区的 DASHSCOPE_API_KEY。")
-            self.host = f"{workspace}.cn-beijing.maas.aliyuncs.com"
-            self.model = CLOUD_MODEL
-            self.options = {"max_tokens": 160, "enable_thinking": False}
-            self.path = "/compatible-mode/v1/chat/completions"
-            self.headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
-
-
-class AzureChat(ChatCompletions):
-    """仅供有权为目标用户提供此服务的 Azure OpenAI 部署使用。"""
-
-    def __init__(self, *, resource, deployment, api_key):
-        super().__init__()
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", resource):
-            raise ModelError("请配置 AZURE_OPENAI_RESOURCE 资源名称。")
-        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", deployment):
-            raise ModelError("请配置 AZURE_OPENAI_DEPLOYMENT 部署名称。")
-        if not api_key or not re.fullmatch(r"[!-~]+", api_key):
-            raise ModelError("请检查 AZURE_OPENAI_API_KEY。")
-        self.port = None
-        self.host = f"{resource}.openai.azure.com"
-        self.path = "/openai/v1/chat/completions"
-        self.model = deployment
-        self.headers = {"Content-Type": "application/json", "api-key": api_key}
-        self.options = {"max_completion_tokens": 256}

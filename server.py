@@ -6,23 +6,20 @@ import ssl
 import threading
 import time
 from collections import deque
-from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from agent.openai_chat import MODEL, OpenAIChat, developer_key
 from agent.personality import Identity, SETTINGS
 from agent.provider import HISTORY_TURNS, ModelError
 from protocol import PORT, PRIVATE, encode, lan_ip, message, server_ip, token
 
 
-@contextmanager
 def backend(echo=False):
     if echo:
-        yield lambda history, text: text
-        return
-    from agent.local import local_chat
+        return lambda history, text: text
     name = Identity(SETTINGS).name
-    with local_chat() as model:
-        yield lambda history, text: model.generate(name, history, text)
+    model = OpenAIChat(api_key=developer_key())
+    return lambda history, text: model.generate(name, history, text)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -143,8 +140,12 @@ def main():
     parser.add_argument("--echo", action="store_true", help="只回显文字，不加载模型")
     args = parser.parse_args()
     ip = server_ip()
-    with backend(args.echo) as generate, Gateway(generate, ip) as server:
-        print("小羊 HTTPS 服务已启动", server.server_address, "回显测试" if args.echo else "本地千问", flush=True)
+    if not args.echo:
+        print(f"小羊 · OpenAI {MODEL}，仅限支持地区。设备消息、昵称及最近 3 轮对话将发送给 OpenAI，可能计费。")
+        if input("输入 OPENAI 确认，其他输入取消：").strip() != "OPENAI":
+            return
+    with Gateway(backend(args.echo), ip) as server:
+        print("小羊 HTTPS 服务已启动", server.server_address, "回显测试" if args.echo else f"OpenAI {MODEL}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

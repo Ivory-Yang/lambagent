@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import main
 from agent.personality import Identity
-from agent.provider import QwenChat
+from agent.openai_chat import OpenAIChat
 
 
 class IdentityTest(unittest.TestCase):
@@ -32,18 +32,18 @@ class IdentityTest(unittest.TestCase):
     def test_cli_restart_and_clear(self):
         with tempfile.TemporaryDirectory() as folder:
             config = Path(folder) / "identity.json"
-            with patch("main.SETTINGS", config), patch.object(QwenChat, "_request") as request:
+            with patch("main.SETTINGS", config), patch.object(OpenAIChat, "_request") as request:
                 result = StringIO()
                 for session in (["你好 以后我叫你咩咩你就说hi", "/exit"],
                                 ["/clear", "咩咩  ", "你叫什么名字？", "/exit"]):
                     with patch("builtins.input", side_effect=session), redirect_stdout(result):
-                        main.chat(QwenChat(port=12345))
+                        main.chat(OpenAIChat(api_key="sk-" + "x"*40))
                 self.assertIn("咩咩：hi", result.getvalue().splitlines())
                 self.assertIn("咩咩：我叫咩咩。", result.getvalue().splitlines())
                 request.assert_not_called()
 
     def test_chat_keeps_identity_without_sending_naming_request(self):
-        chat = QwenChat(workspace="ws-test", api_key="test")
+        chat = OpenAIChat(api_key="sk-" + "x"*40)
         with patch.object(chat, "_request") as request:
             request.return_value = {"choices": [{"message": {"content": "你好"}}]}
             chat("/name 咩咩 hi")

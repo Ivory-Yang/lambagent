@@ -1,5 +1,5 @@
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
@@ -20,6 +20,18 @@ class VoiceTest(unittest.TestCase):
     def test_exit_review(self, listen):
         with patch("builtins.input", side_effect=["", "/exit"]), redirect_stdout(StringIO()):
             self.assertIsNone(stt.read_voice())
+
+    @patch("main.developer_key", return_value="")
+    @patch("voice.stt.prepare")
+    @patch("agent.provider.HTTPSConnection")
+    def test_missing_key_does_not_start_recording_or_fallback(self, https, prepare, key):
+        with patch("sys.argv", ["main.py", "--voice"]), patch("builtins.input", return_value="OPENAI"), \
+                redirect_stdout(StringIO()), redirect_stderr(StringIO()) as err:
+            self.assertEqual(main.main(), 1)
+        self.assertIn("OpenAI", err.getvalue())
+        key.assert_called_once()
+        https.assert_not_called()
+        prepare.assert_not_called()
 
     @patch("voice.stt.prepare")
     @patch("voice.stt.listen", return_value="我今天上班好累啊。")

@@ -1,16 +1,16 @@
 import json
 import os
 import unittest
-from contextlib import redirect_stdout
-from io import BytesIO, StringIO
+from io import BytesIO
 from unittest.mock import ANY, Mock, patch
 
-import main
-from agent.provider import AzureChat, ModelError
+import server
+from agent.provider import ModelError
 from agent.remote import RemoteChat
 from gateway import create_app, make_app
 
 TOKEN = "t" * 40
+KEY = "sk-" + "x" * 42
 MESSAGE = {"name": "咩咩", "history": [], "text": "我今天上班好累啊。"}
 
 
@@ -27,12 +27,8 @@ def post(app, payload, token=TOKEN):
 
 class GatewayTest(unittest.TestCase):
     @patch("agent.provider.HTTPSConnection")
-    def test_azure_deployment_and_conversation(self, https):
-        with patch.dict(os.environ, {
-            "LAMB_PROVIDER": "azure", "LAMB_DEVICE_TOKEN": TOKEN,
-            "AZURE_OPENAI_RESOURCE": "test-resource", "AZURE_OPENAI_API_KEY": "test-key",
-            "AZURE_OPENAI_DEPLOYMENT": "my-deployment",
-        }, clear=True):
+    def test_openai_default_and_conversation(self, https):
+        with patch.dict(os.environ, {"LAMB_DEVICE_TOKEN": TOKEN, "OPENAI_API_KEY": KEY}, clear=True):
             app = create_app()
         conn = https.return_value
         response = conn.getresponse.return_value
@@ -40,13 +36,13 @@ class GatewayTest(unittest.TestCase):
         response.read.return_value = b'{"choices":[{"message":{"content":"ok"}}]}'
         history = [["你好", "你好呀"]]
         self.assertEqual(post(app, dict(MESSAGE, history=history)), (200, {"reply": "ok"}))
-        https.assert_called_once_with("test-resource.openai.azure.com", timeout=30, context=ANY)
+        https.assert_called_once_with("api.openai.com", timeout=30, context=ANY)
         method, path, body, headers = conn.request.call_args.args
-        self.assertEqual((method, path), ("POST", "/openai/v1/chat/completions"))
-        self.assertEqual(headers["api-key"], "test-key")
+        self.assertEqual((method, path), ("POST", "/v1/chat/completions"))
+        self.assertEqual(headers["Authorization"], f"Bearer {KEY}")
         self.assertNotIn(TOKEN, str(headers))
         data = json.loads(body)
-        self.assertEqual(data["model"], "my-deployment")
+        self.assertEqual(data["model"], "gpt-5.4-mini")
         self.assertEqual(data["max_completion_tokens"], 256)
         self.assertNotIn("enable_thinking", data)
         self.assertEqual([m["role"] for m in data["messages"]],
@@ -69,12 +65,13 @@ class GatewayTest(unittest.TestCase):
     def test_no_provider_fallback_or_raw_errors(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(ModelError):
             create_app()
-        with self.assertRaises(ModelError):
-            AzureChat(resource="other.example.org", deployment="model", api_key="key")
-        with patch.dict(os.environ, {
-            "LAMB_PROVIDER": "qwen", "LAMB_DEVICE_TOKEN": TOKEN,
-            "DASHSCOPE_API_KEY": "test-key", "DASHSCOPE_WORKSPACE_ID": "ws-test",
-        }, clear=True), patch("agent.provider.QwenChat.generate", side_effect=ModelError("secret")):
+        config = {"LAMB_DEVICE_TOKEN": TOKEN, "OPENAI_API_KEY": KEY}
+        for invalid in ({"LAMB_PROVIDER": "other"}, {"LAMB_DEVICE_TOKEN": KEY}):
+            with patch.dict(os.environ, {**config, **invalid}, clear=True), self.assertRaises(ModelError):
+                create_app()
+        with patch.dict(os.environ, config, clear=True), patch(
+            "agent.openai_chat.OpenAIChat.generate", side_effect=ModelError("secret")
+        ):
             self.assertEqual(post(create_app(), MESSAGE), (502, {}))
 
     @patch("agent.remote.HTTPSConnection")
@@ -98,11 +95,13 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(json.loads(request.call_args.args[2])["history"], [])
         self.assertNotIn("api-key", request.call_args.args[3])
 
-    @patch("agent.provider.HTTPSConnection")
-    def test_personal_cloud_prompt_cancel(self, https):
-        with patch.dict(os.environ, {}, clear=True), patch("sys.argv", ["main.py", "--cloud"]), \
-                patch("sys.stdin.isatty", return_value=True), patch("getpass.getpass", return_value="test-key"), \
-                patch("builtins.input", side_effect=["ws-test", "取消"]), redirect_stdout(StringIO()) as out:
-            self.assertEqual(main.main(), 0)
-        self.assertNotIn("test-key", out.getvalue())
-        https.assert_not_called()
+    @patch("server.developer_key", return_value=KEY)
+    @patch("server.SETTINGS", None)
+    @patch("server.OpenAIChat.generate", return_value="你好")
+    def test_lan_server_uses_openai_and_echo_stays_offline(self, generate, key):
+        self.assertEqual(server.backend(echo=True)([], "回声"), "回声")
+        key.assert_not_called()
+        history = [("今天好累", "辛苦了")]
+        self.assertEqual(server.backend()(history, "继续聊"), "你好")
+        key.assert_called_once()
+        generate.assert_called_once_with("小羊", history, "继续聊")

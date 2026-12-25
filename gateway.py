@@ -11,7 +11,7 @@ from http import HTTPStatus
 
 from agent.openai_chat import OpenAIChat
 from agent.personality import NAME
-from agent.provider import AzureChat, HISTORY_TURNS, MAX_INPUT, ModelError, QwenChat
+from agent.provider import HISTORY_TURNS, MAX_INPUT, ModelError
 
 
 def valid_request(data):
@@ -87,20 +87,11 @@ def make_app(model, token, limit=100):
 
 
 def create_app():
-    provider = os.getenv("LAMB_PROVIDER")
-    if provider == "openai":
-        model = OpenAIChat(api_key=os.getenv("OPENAI_API_KEY", ""))
-    elif provider == "azure":
-        model = AzureChat(resource=os.getenv("AZURE_OPENAI_RESOURCE", ""),
-                          deployment=os.getenv("AZURE_OPENAI_DEPLOYMENT", ""),
-                          api_key=os.getenv("AZURE_OPENAI_API_KEY", ""))
-    elif provider == "qwen":
-        model = QwenChat(workspace=os.getenv("DASHSCOPE_WORKSPACE_ID", ""),
-                         api_key=os.getenv("DASHSCOPE_API_KEY", ""))
-    else:
-        raise ModelError("请明确选择 LAMB_PROVIDER=openai、azure 或 qwen。")
+    if os.getenv("LAMB_PROVIDER", "openai") != "openai":
+        raise ModelError("此网关仅支持 OpenAI，请检查 LAMB_PROVIDER。")
+    key = os.getenv("OPENAI_API_KEY", "").strip()
+    model = OpenAIChat(api_key=key)
     token = os.getenv("LAMB_DEVICE_TOKEN", "")
-    if token and token in (os.getenv("OPENAI_API_KEY"), os.getenv("AZURE_OPENAI_API_KEY"),
-                           os.getenv("DASHSCOPE_API_KEY")):
+    if token == key:
         raise ModelError("设备令牌不能复用模型密钥。")
     return make_app(model, token, int(os.getenv("LAMB_CALL_LIMIT", "100")))

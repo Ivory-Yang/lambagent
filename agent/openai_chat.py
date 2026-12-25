@@ -13,7 +13,7 @@ ACCOUNT = "LambChat-Dev"
 
 
 def developer_key():
-    """在 Mac 上优先使用小羊专用密钥；服务器只读环境变量。"""
+    """在 Mac 上优先使用小羊专用密钥；其他平台只读环境变量。"""
     if sys.platform == "darwin":
         try:
             result = subprocess.run(
@@ -34,7 +34,6 @@ class OpenAIChat(ChatCompletions):
         super().__init__()
         if not re.fullmatch(r"sk-[A-Za-z0-9_-]{20,}", api_key):
             raise ModelError("请检查小羊的 OpenAI 密钥或 OPENAI_API_KEY。")
-        self.port = None
         self.host = "api.openai.com"
         self.path = "/v1/chat/completions"
         self.model = MODEL
