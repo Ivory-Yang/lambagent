@@ -16,7 +16,7 @@ import robot
 import server
 
 
-class GatewayTests(unittest.TestCase):
+class LocalGateway:
     @classmethod
     def setUpClass(cls):
         # A fresh test certificate avoids any access to the paired server's key.
@@ -42,18 +42,22 @@ class GatewayTests(unittest.TestCase):
         self.addCleanup(self.gateway.shutdown)
         self.ctx=ssl.create_default_context(cafile=self.folder/"server.pem")
 
-    def call(self, body=None, auth=True, hostname="lamb.local"):
+    def call(self, body=None, auth=True, hostname="lamb.local", *, path=None,
+             mime="text/plain; charset=utf-8", include_type=False):
         with socket.create_connection(self.gateway.server_address,timeout=3) as raw:
             with self.ctx.wrap_socket(raw,server_hostname=hostname) as tls:
                 client=HTTPConnection("lamb.local")
                 client.sock=tls
-                headers={"Content-Type":"text/plain; charset=utf-8"}
+                headers={"Content-Type":mime}
                 if auth: headers["Authorization"]="Bearer "+("a" if auth is True else "b")*64
-                if body is None: client.request("GET","/v1/health",headers=headers)
-                else: client.request("POST","/v1/chat",body,headers)
+                if body is None: client.request("GET",path or "/v1/health",headers=headers)
+                else: client.request("POST",path or "/v1/chat",body,headers)
                 response=client.getresponse()
-                return response.status, response.read()
+                result = response.status, response.read()
+                return (*result, response.getheader("Content-Type")) if include_type else result
 
+
+class GatewayTests(LocalGateway, unittest.TestCase):
     def test_tls_and_token(self):
         self.assertEqual(self.call(),(200,b'{"ok":true}'))
         self.assertEqual(self.call(auth=False)[0],401)

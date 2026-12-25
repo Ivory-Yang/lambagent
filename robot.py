@@ -48,7 +48,7 @@ def send(port, command):
 
 def wait(port, kinds, seconds=10):
     end = time.monotonic() + seconds
-    hello_at = time.monotonic() + 1
+    hello_at = time.monotonic() + 3
     while time.monotonic() < end:
         if "READY" in kinds and time.monotonic() >= hello_at:
             send(port, b"HELLO")
@@ -131,21 +131,29 @@ def chat(port, text):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="小羊 v4 USB 控制台。默认只检查 Wi-Fi。")
+    parser = argparse.ArgumentParser(description="小羊 v6 USB 控制台。默认只检查 Wi-Fi。")
     parser.add_argument("--wifi", metavar="SSID", help="配置 2.4 GHz Wi-Fi，密码在终端输入")
     parser.add_argument("--pair", action="store_true", help="通过 USB 写入服务器地址和令牌")
     parser.add_argument("--ping", action="store_true", help="让主板验证 HTTPS 服务")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--chat", metavar="TEXT", help="经主板发送一条测试消息")
     group.add_argument("--interactive", action="store_true", help="连续对话，/clear 清空，/exit 退出")
+    group.add_argument("--talk", action="store_true", help="启动主板语音，等同按一下 BOOT")
+    group.add_argument("--stop", action="store_true", help="停止主板语音")
     args = parser.parse_args()
     if args.chat is not None:
         message(args.chat)
-    needs_link = args.ping or args.pair or args.chat is not None or args.interactive
+    needs_link = args.ping or args.pair or args.chat is not None or args.interactive or args.talk
     with connect() as port:
-        if wait(port, {"READY"}) != READY:
-            raise SystemExit("请检查主板身份和通信固件版本，当前控制台需要 v4。")
+        version = wait(port, {"READY"})
+        if version not in (READY, "READY d4eee4 v5", "READY d4eee4 v6"):
+            raise SystemExit("请检查主板身份和通信固件版本，当前控制台需要 v4、v5 或 v6。")
         status = wait(port, STATES)
+        if (args.talk or args.stop) and version == READY:
+            raise SystemExit("主板语音需要 v5 或以上固件。")
+        if args.stop:
+            request(port, b"STOP", "STOPPED", 5)
+            return
         if needs_link or args.wifi:
             request(port, f"TIME {int(time.time())}".encode(), "TIME_OK", 5)
         if args.wifi:
@@ -164,6 +172,9 @@ def main():
             ping(port)
         if args.chat is not None:
             print("小羊：" + chat(port, args.chat))
+        if args.talk:
+            request(port, b"TALK", "LISTENING", 20)
+            print("正在听。按 BOOT 或运行 ./lamb --stop 结束。")
         if args.interactive:
             while True:
                 try:

@@ -201,7 +201,27 @@ func record(builtin: Bool) async throws -> AVAudioPCMBuffer? {
                 $0.identifier.replacingOccurrences(of: "-", with: "_") == "zh_CN"
             }) else { throw VoiceError("请先在系统设置 → 键盘 → 听写中安装普通话（中国大陆）。") }
             let audio: AVAudioPCMBuffer
-            if args.count == 3 && args[1] == "--self-test" {
+            if args.count == 2 && args[1] == "--pcm" {
+                // Signed 16-bit little-endian mono from the paired ESP32, never open a Mac mic.
+                let data = FileHandle.standardInput.readDataToEndOfFile()
+                guard data.count >= 320, data.count <= 16 * 32000, data.count % 2 == 0,
+                      let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+                      let buffer = AVAudioPCMBuffer(pcmFormat: format,
+                          frameCapacity: AVAudioFrameCount(data.count / 2)),
+                      let dst = buffer.floatChannelData?[0] else {
+                    throw VoiceError("主板音频长度或格式无效。")
+                }
+                buffer.frameLength = buffer.frameCapacity
+                data.withUnsafeBytes { raw in
+                    let samples = raw.bindMemory(to: Int16.self)
+                    let peak = samples.reduce(1) { max($0, abs(Int($1))) }
+                    let gain = min(32.0, 27000.0 / Float(peak))
+                    for i in samples.indices {
+                        dst[i] = Float(samples[i]) * gain / 32768.0
+                    }
+                }
+                audio = buffer
+            } else if args.count == 3 && args[1] == "--self-test" {
                 let file = try AVAudioFile(forReading: URL(fileURLWithPath: args[2]))
                 guard file.length > 0, Double(file.length) / file.processingFormat.sampleRate <= 30,
                       let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))

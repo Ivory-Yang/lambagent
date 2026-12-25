@@ -18,5 +18,5 @@ cp -R firmware/main firmware/CMakeLists.txt firmware/sdkconfig.defaults "$stage/
     python -m esptool --chip esp32s3 image-info build/lamb_wifi.bin
 )
 mkdir -p release
-cp "$stage/build/lamb_wifi.bin" release/lamb_v4.bin
-echo '已生成 release/lamb_v4.bin（仅应用分区）'
+cp "$stage/build/lamb_wifi.bin" release/lamb_v6.bin
+echo '已生成 release/lamb_v6.bin（仅应用分区）'

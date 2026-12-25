@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "driver/uart.h"
+#include "driver/gpio.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -32,7 +33,7 @@ static bool online, pending;
 static int64_t retry_at, deadline;
 static unsigned delay_s = 1;
 static int64_t now(void) { return esp_timer_get_time() / 1000; }
-#define READY "LAMB READY d4eee4 v4"
+#define READY "LAMB READY d4eee4 v6"
 
 static void changed(void *arg, esp_event_base_t base, int32_t id, void *data) {
     notice_t msg = {0};
@@ -136,7 +137,7 @@ static void command(char *line) {
         report();
         return;
     }
-    if (online && !clock_ready() && (!strcmp(line, "PING") || !strncmp(line, "CHAT ", 5))) {
+    if (online && !clock_ready() && (!strcmp(line, "PING") || !strcmp(line, "TALK") || !strncmp(line, "CHAT ", 5))) {
         puts("LAMB NO_TIME");
         return;
     }
@@ -236,6 +237,14 @@ void app_main(void) {
     sync.wait_for_sync = false;
     ESP_ERROR_CHECK(esp_netif_sntp_init(&sync));
     link_init();
+    gpio_config_t button = {
+        .pin_bit_mask = 1ULL << GPIO_NUM_0, .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&button));
+    bool released = false;
+    int64_t changed_at = 0;
+    int last_level = -1;
     puts(READY);
     report();
     static char line[1050] = {0};
@@ -273,6 +282,14 @@ void app_main(void) {
             }
         }
         link_online(online && clock_ready());
+        int level = gpio_get_level(GPIO_NUM_0);
+        if (level != last_level) {
+            last_level = level;
+            changed_at = now();
+        } else if (now() - changed_at >= 35) {
+            if (!level && released) link_command("BUTTON");
+            released = level;
+        }
         if (deadline && now() >= deadline) {
             esp_wifi_disconnect();
             retry(-4);
