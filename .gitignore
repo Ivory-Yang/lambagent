@@ -6,3 +6,8 @@ __pycache__/
 *.gguf
 *.part
 !.env.example
+.private/
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+release/*.bin

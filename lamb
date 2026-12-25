@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+python_bin="${LAMB_PYTHON:-${IDF_PYTHON_ENV_PATH:-$HOME/.espressif/tools/python/051e4c4/venv}/bin/python}"
+if [ ! -x "$python_bin" ]; then python_bin=python3; fi
+case "${1-}" in
+    server) shift; exec "$python_bin" server.py "$@" ;;
+    test) shift; exec "$python_bin" -m unittest discover -s test -v "$@" ;;
+    *) exec "$python_bin" robot.py "$@" ;;
+esac
