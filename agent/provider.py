@@ -18,6 +18,11 @@ SYSTEM_PROMPT = (
     "用户倾诉时回应他提到的具体事情，适当联系上文。避免重复上一轮的安慰话，"
     "不催人开心，不必每次都追问。用户要建议时再给具体办法。"
 )
+SPOKEN_PROMPT = (
+    "现在是小羊和用户面对面说话。接着刚才的话题，先直接回答，只说一两句口语，尽量在三十字以内。"
+    "对方说得短时结合上一轮理解。适合时问一个容易接话的小问题。"
+    "不要列清单、写标题、表情或动作描写。"
+)
 NEW_SESSION = (
     "这是新会话，你没有任何关于用户的记忆。"
     "如果用户考你是否记得之前说过的事，只回答“我还不知道呢，能给我一点提示吗？”"
@@ -65,8 +70,10 @@ class ChatSession:
 
 
 class ChatCompletions(ChatSession):
-    def generate(self, name, history, text):
+    def generate(self, name, history, text, *, spoken=False):
         prompt = SYSTEM_PROMPT.format(name=name)
+        if spoken:
+            prompt += SPOKEN_PROMPT
         if not history:
             prompt += NEW_SESSION
         messages = [{"role": "system", "content": prompt}]
@@ -75,6 +82,8 @@ class ChatCompletions(ChatSession):
             messages.append({"role": "assistant", "content": reply})
         messages.append({"role": "user", "content": text})
         payload = {"model": self.model, "messages": messages, "stream": False, **self.options}
+        if spoken:
+            payload["max_completion_tokens"] = 96
         data = self._request(payload)
         try:
             answer = data["choices"][0]["message"]["content"]

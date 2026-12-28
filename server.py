@@ -6,12 +6,13 @@ import ssl
 import threading
 import time
 from collections import deque
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from agent.openai_chat import MODEL, OpenAIChat, developer_key
 from agent.personality import Identity, SETTINGS
 from agent.provider import HISTORY_TURNS, ModelError
-from voice import board
+from voice import board, dialogue
 from protocol import PORT, PRIVATE, encode, lan_ip, message, server_ip, token
 
 WAKE_MODE = "mie-mie-v1"
@@ -19,10 +20,17 @@ WAKE_MODE = "mie-mie-v1"
 
 def backend(echo=False):
     if echo:
-        return lambda history, text: text
+        return lambda history, text, *, spoken=False: text
     identity = Identity(SETTINGS)
     model = OpenAIChat(api_key=developer_key())
-    def answer(history, text):
+
+    def answer(history, text, *, spoken=False):
+        if spoken:
+            direct = dialogue.quick_reply(text, identity)
+            if direct is not None:
+                return direct
+            reply = model.generate(identity.name, history, text, spoken=True)
+            return dialogue.short_reply(reply)
         if text.rstrip("，,。.!！?？～~").strip() == identity.name:
             return identity.greeting
         return model.generate(identity.name, history, text)
@@ -67,11 +75,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/wake" and self.server.wake:
             if self.headers.get("X-Lamb-Trigger") != WAKE_MODE:
                 return self.reply(400)
-            self.server.board_seen()
+            self.server.board_seen(start=True)
             print("小羊已识别到唤醒词，听到高提示音后请说话。", flush=True)
             return self.reply(204)
         if self.path == "/v1/voice" and self.server.voice:
-            self.server.board_seen()
+            self.server.board_seen(start=True)
             print("按键语音已连接，听到高提示音后请说话。", flush=True)
             return self.reply(204)
         if self.path != "/v1/health":
@@ -111,13 +119,19 @@ class Handler(BaseHTTPRequestHandler):
                 srv.board_seen()
                 print(f"收到 {size / (2 * board.RATE):.1f} 秒主板录音，正在本机听写。", flush=True)
                 transcript = " ".join(board.transcribe(raw).split())
-                if not transcript:
-                    print("没有听清，请重新唤醒或按 BOOT 再说一次。", flush=True)
-                    return self.reply(204)
-                if transcript.rstrip("，,。.!！？? ") in ("结束对话", "停止对话", "再见"):
+                if dialogue.finished(transcript):
+                    srv.take_retry()
                     print("已结束这次语音对话。", flush=True)
                     return self.reply(204)
-                print("听写完成，正在生成回答。", flush=True)
+                if not any(c.isalnum() for c in transcript):
+                    if srv.take_retry():
+                        # v6.2 treats 204 as the end. A short silent PCM buffer lets
+                        # it sound the normal listening cue once without extra speech.
+                        print("没听清，听到提示音后可再说一次。", flush=True)
+                        return self.send_body(200, bytes(board.RATE // 5), board.MIME)
+                    print("没有听清，已回到待机。", flush=True)
+                    return self.reply(204)
+                print("听写完成，正在准备回答。", flush=True)
                 text = message(transcript)
             else:
                 text = message(raw.decode("utf-8"))
@@ -132,9 +146,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(429)
             srv.last = now
             try:
-                answer = srv.generate(list(srv.history), text)
+                generate = srv.voice_generate if voice and srv.voice_generate else srv.generate
+                answer = generate(list(srv.history), text)
                 if not isinstance(answer, str) or not answer.strip() or len(encode(dict(reply=answer))) >= 4096:
                     return self.reply(502)
+            except ModelError as exc:
+                if not voice or not srv.take_retry():
+                    raise
+                print(str(exc), flush=True)
+                # One local recovery turn. Never resend a failed model request.
+                pcm = board.synthesize("刚才没连上。你可以再说一次。")
+                return self.send_body(200, pcm, board.MIME)
             except UnicodeError:
                 return self.reply(502)
             if voice:
@@ -156,10 +178,12 @@ class Handler(BaseHTTPRequestHandler):
 
 class Gateway(ThreadingHTTPServer):
     # TLS 握手在有超时的工作线程内完成，单个慢连接不会阻塞心跳。
-    def __init__(self, generate, ip, port=PORT, *, voice=False, wake=False):
+    def __init__(self, generate, ip, port=PORT, *, voice=False, wake=False, voice_generate=None):
         self.wake = wake
         self.voice = voice or wake
+        self.voice_generate = voice_generate
         self.status_lock = threading.Lock()
+        self.retry_available = False
         self.last_seen = None
         self.wait_since = time.monotonic()
         if ip != "127.0.0.1":
@@ -175,9 +199,18 @@ class Gateway(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(6)
         super().__init__((ip, port), Handler)
 
-    def board_seen(self, *, standby=False):
+    def take_retry(self):
+        # One retry per authenticated wake/BOOT session, never per HTTP request.
+        with self.status_lock:
+            available = self.retry_available
+            self.retry_available = False
+            return available
+
+    def board_seen(self, *, standby=False, start=False):
         # 只使用鉴权成功的设备请求判断在线状态，Mac 自检不算主板上线。
         with self.status_lock:
+            if start:
+                self.retry_available = True
             first = self.last_seen is None
             self.last_seen = time.monotonic()
             self.wait_since = None
@@ -238,13 +271,15 @@ def main():
         else:
             print("按一下 BOOT，听到提示音后说话。再次按下可结束。Mac 本机听写和合成。")
         if not args.echo:
-            print("每轮听写结果会自动发送给 OpenAI，无需逐句确认。")
+            print("简短对话已开启。常用问候由本机回应，其他问题会自动发送给 OpenAI。")
     ip = server_ip()
     if not args.echo:
         print(f"小羊 · OpenAI {MODEL}，仅限支持地区。设备消息、昵称及最近 3 轮对话将发送给 OpenAI，可能计费。")
         if input("输入 OPENAI 确认，其他输入取消：").strip() != "OPENAI":
             return
-    with Gateway(backend(args.echo), ip, voice=args.voice, wake=args.wake) as server:
+    generate = backend(args.echo)
+    with Gateway(generate, ip, voice=args.voice, wake=args.wake,
+                 voice_generate=partial(generate, spoken=True)) as server:
         print("小羊 HTTPS 服务已启动", server.server_address, "回显测试" if args.echo else f"OpenAI {MODEL}", flush=True)
         if args.voice:
             print("等待小羊连接，请保持 Mac 唤醒。", flush=True)
