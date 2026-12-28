@@ -17,6 +17,7 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "link.h"
+#include "audio.h"
 
 typedef struct {
     uint8_t name[33], key[64];
@@ -33,7 +34,7 @@ static bool online, pending;
 static int64_t retry_at, deadline;
 static unsigned delay_s = 1;
 static int64_t now(void) { return esp_timer_get_time() / 1000; }
-#define READY "LAMB READY d4eee4 v6"
+#define READY "LAMB READY d4eee4 v6.2"
 
 static void changed(void *arg, esp_event_base_t base, int32_t id, void *data) {
     notice_t msg = {0};
@@ -117,6 +118,31 @@ static int decode(const char *src, uint8_t *dst, size_t max) {
 static bool clock_ready(void) { return time(NULL) >= CLOCK_FLOOR; }
 
 static void command(char *line) {
+    if (!strcmp(line, "VOLUME") || !strncmp(line, "VOLUME ", 7)) {
+        if (line[6]) {
+            const char *arg = line + 7;
+            size_t len = strlen(arg);
+            if (!len || len > 3 || strspn(arg, "0123456789") != len) {
+                puts("LAMB INVALID");
+                return;
+            }
+            unsigned value = (unsigned)atoi(arg);
+            if (value < 1 || value > 100) {
+                puts("LAMB INVALID");
+                return;
+            }
+            if (value != audio_volume()) {
+                if (nvs_set_u8(store, "volume", (uint8_t)value) != ESP_OK ||
+                    nvs_commit(store) != ESP_OK) {
+                    puts("LAMB FAIL volume");
+                    return;
+                }
+                audio_set_volume(value);
+            }
+        }
+        printf("LAMB VOLUME %u\n", audio_volume());
+        return;
+    }
     if (!strncmp(line, "TIME ", 5)) {
         const char *stamp = line + 5;
         if (strlen(stamp) != 10 || strspn(stamp, "0123456789") != 10) {
@@ -139,6 +165,10 @@ static void command(char *line) {
     }
     if (online && !clock_ready() && (!strcmp(line, "PING") || !strcmp(line, "TALK") || !strncmp(line, "CHAT ", 5))) {
         puts("LAMB NO_TIME");
+        return;
+    }
+    if (!strcmp(line, "BUTTON")) {  // BOOT events must originate from GPIO0.
+        puts("LAMB INVALID");
         return;
     }
     if (link_command(line)) {
@@ -236,6 +266,8 @@ void app_main(void) {
     sync.start = false;
     sync.wait_for_sync = false;
     ESP_ERROR_CHECK(esp_netif_sntp_init(&sync));
+    uint8_t volume;
+    if (nvs_get_u8(store, "volume", &volume) == ESP_OK) audio_set_volume(volume);
     link_init();
     gpio_config_t button = {
         .pin_bit_mask = 1ULL << GPIO_NUM_0, .mode = GPIO_MODE_INPUT,

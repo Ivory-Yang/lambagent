@@ -24,6 +24,25 @@ class WakeTests(test_link.LocalGateway, unittest.TestCase):
                 response = client.getresponse()
                 return response.status, response.getheader("X-Lamb-Wake"), response.read()
 
+    def test_only_paired_board_sets_online_status(self):
+        self.gateway.voice = self.gateway.wake = True
+        self.assertEqual(self.get("/v1/health", token="b")[0], 401)
+        self.assertEqual(self.call()[0], 200)  # Mac 自检
+        self.assertIsNone(self.gateway.last_seen)
+        self.gateway.wait_since -= 21
+        self.gateway.service_actions()
+        self.assertIsNone(self.gateway.wait_since)
+        self.assertEqual(self.get("/v1/health")[0], 200)
+        self.assertIsNotNone(self.gateway.last_seen)
+        with self.gateway.lock:
+            self.gateway.last_seen -= 151
+            self.gateway.service_actions()
+            self.assertIsNotNone(self.gateway.last_seen)
+        self.gateway.service_actions()
+        self.assertIsNone(self.gateway.last_seen)
+        self.assertEqual(self.get("/v1/voice")[0], 204)
+        self.assertIsNotNone(self.gateway.last_seen)
+
     def test_disabled_by_default_and_manual_mode(self):
         for voice in (False, True):
             self.gateway.voice = voice
@@ -71,13 +90,14 @@ class WakeTests(test_link.LocalGateway, unittest.TestCase):
         self.gateway.generate.assert_called_once_with([], "你好")
 
     def test_v6_image(self):
-        image = protocol.HOME / "release/lamb_v6.bin"
+        image = protocol.HOME / "release/lamb_v6_2.bin"
         if not image.is_file():
             self.skipTest("请先运行 build_firmware.sh")
         data = image.read_bytes()
         self.assertLessEqual(len(data), 0x100000)
-        for expected in (b"LAMB READY d4eee4 v6", b"X-Lamb-Wake", b"X-Lamb-Trigger",
-                         server.WAKE_MODE.encode(), b"LAMB WAKE_MATCH",
+        for expected in (b"LAMB READY d4eee4 v6.2", b"LAMB VOLUME %u", b"X-Lamb-Wake", b"X-Lamb-Trigger",
+                         server.WAKE_MODE.encode(), b"LAMB WAKE_MATCH", b"LAMB WAKE_LEVEL", b"LAMB WAKE_LOCAL",
+                         b"LAMB LEARN_SAVED", b"LAMB LEARN_READY", b"LAMB PROFILE %d", b"LAMB WAKE_SCORE",
                          (protocol.HOME / "firmware/main/ca.pem").read_bytes(),
                          (protocol.HOME / "firmware/main/wake_patterns.dat").read_bytes()):
             self.assertTrue(expected in data)

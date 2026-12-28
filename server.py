@@ -41,18 +41,18 @@ class Handler(BaseHTTPRequestHandler):
     def send_body(self, status, body, mime):
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        if (status == 200 and self.path == "/v1/health" and self.server.wake
-                and self.headers.get("X-Lamb-Standby") == "v6"):
+        standby = (status == 200 and self.path == "/v1/health"
+                   and self.headers.get("X-Lamb-Standby") == "v6")
+        if standby and self.server.wake:
             self.send_header("X-Lamb-Wake", WAKE_MODE)
-            if not self.server.announced:
-                self.server.announced = True
-                print("已连接小羊，稍等一秒后喊「咩咩」。听到高提示音后再说问题。", flush=True)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
         self.end_headers()
         if body:
             self.wfile.write(body)
+        if standby and self.server.voice:
+            self.server.board_seen(standby=True)
 
     def allowed(self):
         auth = self.headers.get_all("Authorization", [])
@@ -67,9 +67,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/wake" and self.server.wake:
             if self.headers.get("X-Lamb-Trigger") != WAKE_MODE:
                 return self.reply(400)
-            print("小羊已识别到唤醒词。", flush=True)
+            self.server.board_seen()
+            print("小羊已识别到唤醒词，听到高提示音后请说话。", flush=True)
             return self.reply(204)
         if self.path == "/v1/voice" and self.server.voice:
+            self.server.board_seen()
+            print("按键语音已连接，听到高提示音后请说话。", flush=True)
             return self.reply(204)
         if self.path != "/v1/health":
             return self.reply(404)
@@ -105,11 +108,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(429)
         try:
             if voice:
-                print("收到主板语音，正在本机听写。", flush=True)
-                transcript = board.transcribe(raw)
-                if not transcript or transcript.rstrip("，。！？!? ") in ("结束对话", "停止对话", "再见"):
+                srv.board_seen()
+                print(f"收到 {size / (2 * board.RATE):.1f} 秒主板录音，正在本机听写。", flush=True)
+                transcript = " ".join(board.transcribe(raw).split())
+                if not transcript:
+                    print("没有听清，请重新唤醒或按 BOOT 再说一次。", flush=True)
                     return self.reply(204)
-                text = message(" ".join(transcript.split()))
+                if transcript.rstrip("，,。.!！？? ") in ("结束对话", "停止对话", "再见"):
+                    print("已结束这次语音对话。", flush=True)
+                    return self.reply(204)
+                print("听写完成，正在生成回答。", flush=True)
+                text = message(transcript)
             else:
                 text = message(raw.decode("utf-8"))
             now = time.monotonic()
@@ -130,9 +139,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(502)
             if voice:
                 pcm = board.synthesize(answer)
+                self.send_body(200, pcm, board.MIME)
                 srv.history.append((text, answer))
-                print("已返回主板语音。", flush=True)
-                return self.send_body(200, pcm, board.MIME)
+                print(f"已向小羊发送 {len(pcm) / (2 * board.RATE):.1f} 秒语音。", flush=True)
+                return
             srv.history.append((text, answer))
             self.reply(200, reply=answer)
         except ValueError:
@@ -148,8 +158,10 @@ class Gateway(ThreadingHTTPServer):
     # TLS 握手在有超时的工作线程内完成，单个慢连接不会阻塞心跳。
     def __init__(self, generate, ip, port=PORT, *, voice=False, wake=False):
         self.wake = wake
-        self.announced = False
         self.voice = voice or wake
+        self.status_lock = threading.Lock()
+        self.last_seen = None
+        self.wait_since = time.monotonic()
         if ip != "127.0.0.1":
             ip = lan_ip(ip)
         self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -162,6 +174,30 @@ class Gateway(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(6)
         super().__init__((ip, port), Handler)
+
+    def board_seen(self, *, standby=False):
+        # 只使用鉴权成功的设备请求判断在线状态，Mac 自检不算主板上线。
+        with self.status_lock:
+            first = self.last_seen is None
+            self.last_seen = time.monotonic()
+            self.wait_since = None
+        if first and standby:
+            action = "稍等一秒后喊「咩咩」" if self.wake else "短按 BOOT"
+            print(f"已连接小羊，{action}。听到高提示音后再说问题。", flush=True)
+
+    def service_actions(self):
+        if not self.voice:
+            return
+        now = time.monotonic()
+        with self.status_lock:
+            if self.wait_since is not None and now - self.wait_since >= 20:
+                self.wait_since = None
+                print("还没收到语音主板的请求。请确认小羊已通电、与 Mac 同网。"
+                      "也可短按 BOOT，或用 USB 连接后运行 ./lamb --ping。", flush=True)
+            # 对话期间固件会暂停心跳，给录音、推理和播放留足时间。
+            if self.last_seen is not None and now - self.last_seen >= 150 and not self.lock.locked():
+                self.last_seen = None
+                print("小羊暂时没有回应，正在等待重新连接。", flush=True)
 
     def process_request(self, request, addr):
         if not self.slots.acquire(False):
@@ -210,6 +246,8 @@ def main():
             return
     with Gateway(backend(args.echo), ip, voice=args.voice, wake=args.wake) as server:
         print("小羊 HTTPS 服务已启动", server.server_address, "回显测试" if args.echo else f"OpenAI {MODEL}", flush=True)
+        if args.voice:
+            print("等待小羊连接，请保持 Mac 唤醒。", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#ifdef ESP_PLATFORM
+#include <stdio.h>
+#endif
 
 enum { N = 512, WINDOW = 400, BAND = 16 };
 static const float tau = 6.28318530718f;
@@ -47,6 +50,16 @@ static int energy(const int16_t *samples) {
     return sum/160;
 }
 
+// Triangular filters shared by the candidate and the trailing noise sample.
+static float band_power(const float *bins, int b) {
+    static const int edge[] = {3,7,11,16,21,28,35,43,53,64,76,90,107,125,146,171,199,230};
+    int lo = edge[b], mid = edge[b+1], hi = edge[b+2];
+    float p = 0;
+    for (int k = lo; k < mid; k++) p += bins[k]*(k-lo)/(mid-lo);
+    for (int k = mid; k < hi; k++) p += bins[k]*(hi-k)/(hi-mid);
+    return p/(hi-lo);
+}
+
 static bool extract(const int16_t *x, int n, wake_work_t *w) {
     if (n < 4000 || n > WAKE_MAX_SAMPLES) return false;
     int peak = 0;
@@ -55,22 +68,37 @@ static bool extract(const int16_t *x, int n, wake_work_t *w) {
         if (e > peak) peak = e;
     }
     if (peak < 20) return false;
+    int trim = peak / 9;
+    // The live gate supplies 420 ms of trailing quiet. Use its noise level
+    // to keep the pre-roll and quiet tail out of the word's time axis.
+    if (n >= 8000) {
+        int noise = 0;
+        for (int b = 1; b <= 20; ++b) noise += energy(x+n-b*160);
+        noise /= 20;
+        if (noise*3 < peak && noise*2 > trim) trim = noise*2;
+    }
     int first = 0, last = n;
-    while (first+160 <= last && energy(x+first) < peak/9) first += 160;
-    while (last-160 >= first && energy(x+last-160) < peak/9) last -= 160;
+    while (first+160 <= last && energy(x+first) < trim) first += 160;
+    while (last-160 >= first && energy(x+last-160) < trim) last -= 160;
     if (last-first < 4000 || last-first > 27200) return false;
-    static const int edge[] = {3,7,11,16,21,28,35,43,53,64,76,90,107,125,146,171,199,230};
-    float mean[BAND] = {0};
+    float mean[BAND] = {0}, background[BAND] = {0};
+    // Only use noise measurements if there is a full quiet tail.
+    if (n-last >= 3200) {
+        for (int i = n-3200; i+WINDOW <= n; i+=WINDOW) {
+            spectrum(w->real, w->imag, x+i);
+            for (int b = 0; b < BAND; b++) {
+                background[b] += band_power(w->real,b)/8;
+            }
+        }
+    }
     for (int t = 0; t < WAKE_STEPS; t++) {
         int index = first + t*(last-first-WINDOW)/(WAKE_STEPS-1);
         spectrum(w->real, w->imag, x+index);
         float *f = w->features[t], avg = 0, power = 1;
         for (int b = 0; b < BAND; b++) {
-            int lo = edge[b], mid = edge[b+1], hi = edge[b+2];
-            float p = 0;
-            for (int k = lo; k < mid; k++) p += w->real[k]*(k-lo)/(mid-lo);
-            for (int k = mid; k < hi; k++) p += w->real[k]*(hi-k)/(hi-mid);
-            f[b] = p/(hi-lo);
+            float e = band_power(w->real,b);
+            // Subtract steady noise without driving quiet bands to log(0).
+            f[b] = fmaxf(e*.03f, e - 1.5f*background[b]);
             if (f[b] > power) power = f[b];
         }
         for (int b = 0; b < BAND; b++) {
@@ -120,6 +148,47 @@ static int distance(const wake_pattern_t a, const wake_pattern_t b) {
 
 #ifndef WAKE_GENERATOR
 #include "wake_gate.h"
+#include "enrollment.h"
+
+static wake_profile_t local_profile;
+
+static bool valid_word(const wake_pattern_t word) {
+    int magnitude = 0;
+    for (int i = 0; i < WAKE_STEPS; i++)
+        for (int j = 0; j < WAKE_FEATURES; j++) magnitude += abs(word[i][j]);
+    return magnitude > WAKE_STEPS * WAKE_FEATURES;
+}
+
+// Called with exclusive access to the detector. Discard the least consistent
+// example; don't learn arbitrary sounds when none of the three repeats.
+bool wake_choose(const wake_pattern_t examples[3], wake_profile_t *profile) {
+    int closest = INT_MAX, left = 0, right = 1;
+    for (int i = 0; i < 2; i++) {
+        for (int j = i + 1; j < 3; j++) {
+            if (!valid_word(examples[i]) || !valid_word(examples[j])) continue;
+            int d = distance(examples[i], examples[j]);
+            if (d < closest) { closest = d; left = i; right = j; }
+        }
+    }
+    if (closest > 75) return false;
+    profile->format = WAKE_PROFILE_FORMAT;
+    int limit = closest * 3 / 2 + 8;
+    profile->limit = limit < 35 ? 35 : limit > 84 ? 84 : limit;
+    memcpy(profile->word[0], examples[left], sizeof(wake_pattern_t));
+    memcpy(profile->word[1], examples[right], sizeof(wake_pattern_t));
+    return true;
+}
+
+bool wake_set_profile(const wake_profile_t *p) {
+    if (p && p->format == WAKE_PROFILE_FORMAT && p->limit >= 35 && p->limit <= 84 &&
+        valid_word(p->word[0]) && valid_word(p->word[1]) && distance(p->word[0], p->word[1]) <= 75) {
+        local_profile = *p;
+        return true;
+    }
+    memset(&local_profile, 0, sizeof(local_profile));
+    return false;
+}
+
 #ifdef ESP_PLATFORM
 extern const uint8_t patterns[] asm("_binary_wake_patterns_dat_start");
 extern const uint8_t patterns_end[] asm("_binary_wake_patterns_dat_end");
@@ -136,6 +205,20 @@ bool wake_match(const int16_t *x, int n, wake_work_t *w) {
         if (p[0] == 1 && d < yes) yes = d;
         if (p[0] == 0 && d < no) no = d;
     }
+#ifdef ESP_PLATFORM
+    printf("LAMB WAKE_SCORE yes=%d no=%d\n", yes, no);
+#endif
+    if (local_profile.format == WAKE_PROFILE_FORMAT && no != INT_MAX) {
+        int a = distance(w->pattern, local_profile.word[0]);
+        int b = distance(w->pattern, local_profile.word[1]);
+        int best = a < b ? a : b;
+        int limit = (int)local_profile.limit;
+        bool matched = best <= limit && best * 100 < no * 85 && a + b <= limit * 2 + 12;
+#ifdef ESP_PLATFORM
+        printf("LAMB WAKE_LOCAL a=%d b=%d limit=%d match=%d\n", a, b, limit, (int)matched);
+#endif
+        if (matched) return true;
+    }
     // Require both an absolute match and a margin over the closest rival.
     return yes <= 94 && no != INT_MAX && yes*100 < no*(yes <= 80 ? 87 : 79);
 }
@@ -148,7 +231,8 @@ bool wake_feed(wake_gate_t *g, const int16_t *block) {
         if (g->warm > 15 && (!g->noise || e*32 < g->noise)) g->noise = e*32;
         return false;
     }
-    int gate = g->noise*3/32;
+    bool personal = g->learn || local_profile.format == WAKE_PROFILE_FORMAT;
+    int gate = g->noise * (personal ? 5 : 6) / 64;
     if (gate < 16) gate = 16;
     if (gate > 600) gate = 600;
     bool loud = e > gate;
@@ -174,7 +258,27 @@ bool wake_feed(wake_gate_t *g, const int16_t *block) {
     if (g->speech && loud) g->speech++;
     if (g->speech && (g->silence >= 42 || g->used >= WAKE_MAX_SAMPLES)) {
         g->skip = g->silence < 42;
-        bool match = !g->skip && g->speech >= 15 && wake_match(g->samples, g->used, &g->work);
+        bool match = false;
+        if (!g->skip && g->speech >= (personal ? 12 : 15)) {
+            if (g->learn) {
+                // The stock templates may reject precisely the word being taught.
+                int clipped = 0;
+                for (int i = 0; i < g->used; i++) clipped += abs(g->samples[i]) >= 32767;
+                if (clipped * 100 < g->used && extract(g->samples, g->used, &g->work)) {
+                    memcpy(*g->learn, g->work.pattern, sizeof(wake_pattern_t));
+                    match = true;
+                }
+            } else {
+                match = wake_match(g->samples, g->used, &g->work);
+            }
+        }
+#ifdef ESP_PLATFORM
+        if (g->learn && !match && g->speech >= 5) puts("LAMB LEARN_RETRY");
+        if (g->speech >= 5) {
+            printf("LAMB WAKE_CHECK gate=%d voiced_ms=%d total_ms=%d skip=%d match=%d\n",
+                   gate, g->speech*10, g->used/16, (int)g->skip, (int)match);
+        }
+#endif
         memset(g->samples, 0, g->used*sizeof(int16_t));
         memset(&g->work, 0, sizeof(g->work));
         g->used = g->speech = g->onset = g->silence = 0;

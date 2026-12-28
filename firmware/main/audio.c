@@ -1,5 +1,6 @@
 // d4eee4 voice board. Philips I2S, separate clock lines. Single audio worker.
 #include "audio.h"
+#include <stdatomic.h>
 #include "wake_gate.h"
 #include "esp_heap_caps.h"
 #include <stdio.h>
@@ -11,6 +12,13 @@
 enum { BLOCK = 160 }; // 10 ms
 static int32_t rxbuf[BLOCK * 2];
 static int16_t txbuf[BLOCK * 2];
+static atomic_int volume = AUDIO_DEFAULT_VOLUME;
+
+void audio_set_volume(unsigned percent) {
+    if (percent >= 1 && percent <= 100) atomic_store(&volume, (int)percent);
+}
+
+unsigned audio_volume(void) { return (unsigned)atomic_load(&volume); }
 
 static i2s_chan_handle_t start(bool mic) {
     i2s_chan_handle_t chan = NULL;
@@ -58,6 +66,8 @@ static bool play(const int16_t *pcm, size_t frames, audio_active_t active, bool 
     const int16_t sine[] = {0,196,362,473,512,473,362,196,0,-196,-362,-473,-512,-473,-362,-196};
     for (int base = -5*BLOCK; base < (int)frames + 9*BLOCK; base += BLOCK) {
         if (active && !active()) { ok = false; break; }
+        // One gain per 10 ms block. Signed math preserves the negative half-wave.
+        const int gain = atomic_load(&volume);
         for (int i = 0; i < BLOCK; ++i) {
             int j = base + i, x = 0;
             if (j >= 0 && j < (int)frames) {
@@ -65,7 +75,7 @@ static bool play(const int16_t *pcm, size_t frames, audio_active_t active, bool 
                 if (j < BLOCK) x = x * j / BLOCK;
                 if (frames - j < BLOCK) x = x * (int)(frames - j) / BLOCK;
             }
-            txbuf[2*i] = txbuf[2*i+1] = x;
+            txbuf[2*i] = txbuf[2*i+1] = (int16_t)(x * gain / 100);
         }
         if (!send_block(tx)) { ok = false; break; }
     }
@@ -137,29 +147,56 @@ int audio_capture(int16_t *pcm, audio_active_t active) {
 }
 
 
-bool audio_wait_wake(audio_active_t enabled) {
+static bool detect(audio_active_t enabled, wake_pattern_t *examples) {
     wake_gate_t *g = heap_caps_calloc(1, sizeof(*g), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!g) return false;
+    if (!g) {
+        puts("LAMB FAIL wake_memory");
+        return false;
+    }
     i2s_chan_handle_t rx = start(true);
     int16_t block[BLOCK];
     int dc = 0;
     bool match = false;
     if (rx) {
-        puts("LAMB WAKE_ARMED");
-        while (enabled() && read_block(rx)) {
+        int learned = 0;
+        g->learn = examples;
+        if (!examples) puts("LAMB WAKE_ARMED");
+        int count = 0, peak = 0, clipped = 0;
+        while (enabled()) {
+            if (!read_block(rx)) {
+                puts("LAMB FAIL wake_read");
+                break;
+            }
+            int level = 0;
             for (int i = 0; i < BLOCK; i++) {
                 int raw = rxbuf[2*i] >> 12;
                 dc += (raw-dc)/64;
                 int x = (raw-dc)/16;
+                level += abs(x);
+                if (abs(x) >= 32767) clipped++;
                 block[i] = x > 32767 ? 32767 : x < -32768 ? -32768 : x;
             }
+            if (level / BLOCK > peak) peak = level / BLOCK;
+            // Only signal statistics leave the standby detector, never PCM.
+            if (++count == 300) {
+                printf("LAMB WAKE_LEVEL noise=%d peak=%d clip=%d\n", g->noise/32, peak, clipped);
+                count = peak = clipped = 0;
+            }
+            if (examples && g->warm == 39) puts("LAMB LEARN_READY");
             if (wake_feed(g, block)) {
+                if (examples) {
+                    printf("LAMB LEARN_SAMPLE %d\n", ++learned);
+                    if (learned < 3) {
+                        g->learn = &examples[learned];
+                        continue;
+                    }
+                }
                 match = true;
                 break;
             }
         }
         stop(rx);
-        puts("LAMB WAKE_IDLE");
+        if (!examples) puts("LAMB WAKE_IDLE");
     } else {
         puts("LAMB FAIL wake_i2s");
     }
@@ -168,4 +205,12 @@ bool audio_wait_wake(audio_active_t enabled) {
     explicit_bzero(g, sizeof(*g));
     free(g);
     return match;
+}
+
+bool audio_wait_wake(audio_active_t enabled) {
+    return detect(enabled, NULL);
+}
+
+bool audio_learn_wake(audio_active_t enabled, wake_pattern_t examples[3]) {
+    return detect(enabled, examples);
 }

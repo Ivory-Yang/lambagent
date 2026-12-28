@@ -11,6 +11,7 @@
 #include "lwip/inet.h"
 #include "nvs.h"
 #include "link.h"
+#include "training.h"
 #include "audio.h"
 #include "esp_heap_caps.h"
 #include <strings.h>
@@ -41,7 +42,7 @@ static bool allow_wake;
 static bool standby(void) {
     unsigned deadline = atomic_load(&listen_until);
     unsigned now = (unsigned)(esp_timer_get_time()/1000);
-    return deadline && (int32_t)(deadline-now) > 0 && atomic_load(&up) &&
+    return !training_busy() && deadline && (int32_t)(deadline-now) > 0 && atomic_load(&up) &&
            !atomic_load(&talking) && !atomic_load(&wake_hit);
 }
 
@@ -49,7 +50,13 @@ static bool standby(void) {
 // The mutex also covers the shared I2S DMA scratch buffers during handover.
 static void listen_task(void *unused) {
     for (;;) {
-        if (standby() && xSemaphoreTake(mic, 0) == pdTRUE) {
+        if (training_busy() && xSemaphoreTake(mic, 0) == pdTRUE) {
+            atomic_store(&wake_hit, false);
+            atomic_store(&listen_until, 0);
+            atomic_store(&refresh, true);
+            training_run();
+            xSemaphoreGive(mic);
+        } else if (standby() && xSemaphoreTake(mic, 0) == pdTRUE) {
             if (standby() && audio_wait_wake(standby) && standby()) {
                 atomic_store(&wake_hit, true);
             }
@@ -310,9 +317,10 @@ void link_init(void) {
         !valid_endpoint(&target)) {
         memset(&target, 0, sizeof(target));
     }
+    training_init();
     mic = xSemaphoreCreateMutex();
     jobs = xQueueCreate(2, sizeof(job_t));
-    if (!mic || !jobs || xTaskCreate(listen_task, "lamb_wake", 5120, NULL, 3, NULL) != pdPASS ||
+    if (!mic || !jobs || xTaskCreate(listen_task, "lamb_wake", 8192, NULL, 3, NULL) != pdPASS ||
         xTaskCreate(worker, "lamb_https", 10240, NULL, 4, NULL) != pdPASS) {
         abort();
     }
@@ -328,7 +336,7 @@ void link_online(bool online) {
         atomic_store(&wake_hit, false);
         atomic_fetch_add(&generation, 1);
     }
-    if (!online || !target.ip[0]) return;
+    if (!online || !target.ip[0] || training_busy()) return;
     if (atomic_load(&wake_hit) && !atomic_load(&pending)) {
         puts("LAMB WAKE_MATCH");
         submit(NULL, false, true, true);
@@ -350,6 +358,7 @@ void link_send_text(const char *text) {
 }
 
 bool link_command(const char *line) {
+    if (training_command(line, atomic_load(&pending) || atomic_load(&talking))) return true;
     if (!strcmp(line, "STOP") || (!strcmp(line, "BUTTON") && atomic_load(&talking))) {
         atomic_store(&wake_hit, false);
         atomic_store(&talking, false);

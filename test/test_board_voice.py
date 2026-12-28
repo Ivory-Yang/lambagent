@@ -3,6 +3,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 import protocol
+import server
 from voice import board
 import test_link
 
@@ -50,6 +51,25 @@ class BoardVoice(test_link.LocalGateway, unittest.TestCase):
         for _ in range(3):
             self.assertEqual(self.audio(bytes(320))[0], 204)
         self.gateway.generate.assert_not_called()
+
+    @patch("server.SETTINGS", None)
+    @patch("server.developer_key", return_value="sk-" + "a" * 40)
+    @patch("server.OpenAIChat._request")
+    @patch("voice.board.transcribe", return_value="请讲一个月亮的故事")
+    @patch("voice.board.synthesize", return_value=b"\x02\x00" * 1600)
+    def test_board_sends_only_text_to_ai(self, synth, hear, api, key):
+        self.gateway.voice = True
+        self.gateway.generate = server.backend()
+        api.return_value = {"choices": [{"message": {"content": "月亮睡着了。"}}]}
+        pcm = b"\x18\x00" * 16000
+        self.assertEqual(self.audio(pcm), (200, synth.return_value, board.MIME))
+        hear.assert_called_once_with(pcm)
+        api.assert_called_once()
+        payload = api.call_args.args[0]
+        self.assertEqual(payload["messages"][-1], {"role": "user", "content": hear.return_value})
+        self.assertTrue(all(isinstance(m["content"], str) for m in payload["messages"]))
+        self.assertFalse(payload["store"])
+        synth.assert_called_once_with("月亮睡着了。")
 
     @patch("voice.board.transcribe", side_effect=board.ModelError("听写失败"))
     def test_unavailable(self, recognize):
