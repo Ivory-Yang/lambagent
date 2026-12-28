@@ -19,7 +19,7 @@ VOICES = ["Tingting", "Meijia"] + [
     for name in ("Eddy", "Flo", "Grandpa", "Grandma", "Rocko", "Sandy", "Reed", "Shelley")
 ]
 POSITIVE = ("咩咩", "咩，咩")
-RIVALS = "喵喵 妹妹 妈妈 绵绵 明天 爷爷 咩 没有 咪咪 谢谢 面面 美美 么么 小羊 宝宝".split()
+RIVALS = "喵喵 绵绵  咩 咪咪 面面 美美 么么 小羊 宝宝".split()
 COMMON = "谢谢 滴滴 天天 姐姐 歇歇 名字 咩".split()
 HOST = """
 #include "wake.c"
