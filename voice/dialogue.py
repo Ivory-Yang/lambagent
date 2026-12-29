@@ -2,9 +2,7 @@
 
 import re
 
-# Match whole utterances, so "你好，我今天有点累" still reaches the model.
-def phrase(text):
-    return re.sub(r"[\s，,。.!！?？、～~…]", "", text).lower()
+from agent.styles import phrase
 
 
 def finished(text):
@@ -12,25 +10,6 @@ def finished(text):
         "再见", "再见啦", "拜拜", "拜拜啦", "结束对话", "结束聊天", "停止对话",
         "不聊了", "先不聊了", "下次再聊", "小羊再见", "再见小羊",
     }
-
-
-def quick_reply(text, identity):
-    words = phrase(text)
-    name = phrase(identity.name)
-    if words == name:
-        return identity.greeting
-    if words in {"你好", "你好呀", "你好啊", "嗨", "哈喽", "hello", "hi",
-                 "你好" + name, name + "你好", "小羊你好", "你好小羊"}:
-        return "你好呀！今天过得怎么样？"
-    if words in {"你叫什么", "你叫什么名字", "你叫啥", "你是谁", "你的名字是什么"}:
-        return f"我叫{identity.name}，是陪你聊天的小羊。"
-    if words in {"在吗", "你在吗", "你在干嘛", "你在做什么", "陪我聊聊天", "聊聊天吧"}:
-        return "我在呀，想聊点什么？"
-    if words in {"听得到吗", "能听到吗", "你能听到我说话吗", "听得见吗", "你听得见吗"}:
-        return "听得到呀，你说吧。"
-    if words in {"谢谢", "谢谢你", "谢谢啦", "谢谢小羊"}:
-        return "不客气呀！"
-    return None
 
 
 def short_reply(text):

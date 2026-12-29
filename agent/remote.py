@@ -6,6 +6,7 @@ from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import urlsplit
 
 from agent.provider import ChatSession, ModelError, tls_context
+from agent.styles import DEFAULT
 
 
 class RemoteChat(ChatSession):
@@ -29,8 +30,10 @@ class RemoteChat(ChatSession):
             raise ModelError("请检查 LAMB_DEVICE_TOKEN。")
         self.headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
-    def generate(self, name, history, text, *, memories=()):
+    def generate(self, name, history, text, *, memories=(), personality=DEFAULT):
         payload = {"name": name, "history": history, "text": text}
+        if personality != DEFAULT:
+            payload["personality"] = personality
         if memories:
             payload["memories"] = list(memories)
         options = {"context": tls_context()} if self.connect is HTTPSConnection else {}

@@ -11,11 +11,12 @@ from http import HTTPStatus
 
 from agent.openai_chat import OpenAIChat
 from agent.personality import NAME
+from agent.styles import DEFAULT, STYLES
 from agent.provider import HISTORY_TURNS, MAX_INPUT, ModelError
 
 
 def valid_request(data):
-    if not isinstance(data, dict) or set(data) - {"memories"} != {"name", "text", "history"}:
+    if not isinstance(data, dict) or set(data) - {"memories", "personality"} != {"name", "text", "history"}:
         return False
     if not isinstance(data["name"], str) or not re.fullmatch(NAME, data["name"]):
         return False
@@ -23,6 +24,9 @@ def valid_request(data):
     def valid_text(value, limit):
         return isinstance(value, str) and value.strip() and len(value) <= limit
 
+    personality = data.get("personality", DEFAULT)
+    if not isinstance(personality, str) or personality not in STYLES:
+        return False
     memories = data.get("memories", [])
     if not isinstance(memories, list) or len(memories) > 5 or not all(
             valid_text(item, 200) and item.isprintable() for item in memories):

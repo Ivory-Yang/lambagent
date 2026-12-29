@@ -12,25 +12,30 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from agent.openai_chat import MODEL, OpenAIChat, developer_key
 from agent.personality import Identity, SETTINGS
 from agent.provider import HISTORY_TURNS, ModelError
+from agent.styles import DEFAULT, quick_reply
 from voice import board, dialogue
-from memory.manager import Memory
+from memory.manager import Memory, Turn
 from protocol import PORT, PRIVATE, encode, lan_ip, message, server_ip, token
 
 WAKE_MODE = "mie-mie-v1"
 
 
-def backend(echo=False):
+def backend(echo=False, *, identity=None):
     if echo:
         return lambda history, text, *, spoken=False: text
-    identity = Identity(SETTINGS)
+    identity = identity or Identity(SETTINGS)
     model = OpenAIChat(api_key=developer_key())
 
     def answer(history, text, *, spoken=False, memories=()):
         options = {"memories": memories} if memories else {}
-        if spoken:
-            direct = dialogue.quick_reply(text, identity)
+        personality = identity.styles.current
+        if personality != DEFAULT:
+            options["personality"] = personality
+        if spoken or personality != DEFAULT:
+            direct = quick_reply(text, identity, personality)
             if direct is not None:
                 return direct
+        if spoken:
             reply = model.generate(identity.name, history, text, spoken=True, **options)
             return dialogue.short_reply(reply)
         if text.rstrip("，,。.!！?？～~").strip() == identity.name:
@@ -153,7 +158,12 @@ class Handler(BaseHTTPRequestHandler):
             srv.last = now
             try:
                 generate = srv.voice_generate if voice and srv.voice_generate else srv.generate
-                turn = srv.memory.prepare(text, srv.history, spoken=voice) if srv.memory else None
+                control = (srv.identity.style_command(text, srv.memory, spoken=voice)
+                           if srv.identity else None)
+                if control is not None:
+                    turn = Turn(reply=control)
+                else:
+                    turn = srv.memory.prepare(text, srv.history, spoken=voice) if srv.memory else None
                 if turn and turn.reply is not None:
                     answer = turn.reply
                 else:
@@ -191,7 +201,9 @@ class Handler(BaseHTTPRequestHandler):
 
 class Gateway(ThreadingHTTPServer):
     # TLS 握手在有超时的工作线程内完成，单个慢连接不会阻塞心跳。
-    def __init__(self, generate, ip, port=PORT, *, voice=False, wake=False, voice_generate=None, memory=None):
+    def __init__(self, generate, ip, port=PORT, *, voice=False, wake=False,
+                 voice_generate=None, memory=None, identity=None):
+        self.identity = identity
         self.memory = memory
         self.wake = wake
         self.voice = voice or wake
@@ -292,11 +304,12 @@ def main():
             print("简短对话已开启。常用问候由本机回应，其他问题会自动发送给 OpenAI。")
     ip = server_ip()
     if not args.echo:
-        print(f"小羊 · OpenAI {MODEL}，仅限支持地区。姓名、喜好和聊天要点自动保存在这台 Mac。设备消息、相关记忆、昵称及最近 3 轮对话将发送给 OpenAI，可能计费。")
+        print(f"小羊 · OpenAI {MODEL}，仅限支持地区。姓名、喜好和聊天要点自动保存在这台 Mac。设备消息、相关记忆、昵称、性格及最近 3 轮对话将发送给 OpenAI，可能计费。")
         if input("输入 OPENAI 确认，其他输入取消：").strip() != "OPENAI":
             return
-    generate = backend(args.echo)
-    with Gateway(generate, ip, voice=args.voice, wake=args.wake,
+    identity = None if args.echo else Identity(SETTINGS)
+    generate = backend(args.echo, identity=identity)
+    with Gateway(generate, ip, voice=args.voice, wake=args.wake, identity=identity,
                  memory=None if args.echo else Memory(SETTINGS.with_name("memory.sqlite3")),
                  voice_generate=partial(generate, spoken=True)) as server:
         print("小羊 HTTPS 服务已启动", server.server_address, "回显测试" if args.echo else f"OpenAI {MODEL}", flush=True)

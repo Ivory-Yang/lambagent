@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+from agent.styles import Personalities
+
 SETTINGS = Path(__file__).resolve().parents[1] / ".local" / "identity.json"
 NAME = r"[\u4e00-\u9fffA-Za-z0-9]{1,16}"
 # 只接受完整的“叫你 X 就说 Y”约定，避免将“以后叫我 X”当作改名。
@@ -18,6 +20,7 @@ COMMAND = re.compile(rf"/name\s+({NAME})(?:\s+(.{{1,64}}))?")
 class Identity:
     def __init__(self, path=None):
         self.path = path
+        self.styles = Personalities(path.with_name("personality.json") if path is not None else None)
         self.name = "小羊"
         self.greeting = "我在呀！"
         if path is not None and path.is_file():
@@ -30,6 +33,12 @@ class Identity:
         if not greeting.strip() or len(greeting) > 64 or not greeting.isprintable():
             raise ValueError("昵称或回应格式无效")
         self.name, self.greeting = name, greeting
+
+    def style_command(self, text, memory, *, spoken=False):
+        response = self.styles.respond(text, self.name, spoken=spoken)
+        if response is not None and memory:
+            memory.reset()
+        return response
 
     def respond(self, text):
         text = text.strip()
