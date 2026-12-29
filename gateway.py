@@ -15,7 +15,7 @@ from agent.provider import HISTORY_TURNS, MAX_INPUT, ModelError
 
 
 def valid_request(data):
-    if not isinstance(data, dict) or set(data) != {"name", "text", "history"}:
+    if not isinstance(data, dict) or set(data) - {"memories"} != {"name", "text", "history"}:
         return False
     if not isinstance(data["name"], str) or not re.fullmatch(NAME, data["name"]):
         return False
@@ -23,6 +23,10 @@ def valid_request(data):
     def valid_text(value, limit):
         return isinstance(value, str) and value.strip() and len(value) <= limit
 
+    memories = data.get("memories", [])
+    if not isinstance(memories, list) or len(memories) > 5 or not all(
+            valid_text(item, 200) and item.isprintable() for item in memories):
+        return False
     if not valid_text(data["text"], MAX_INPUT):
         return False
     history = data["history"]

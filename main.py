@@ -10,6 +10,7 @@ from agent.openai_chat import MODEL as OPENAI_MODEL, OpenAIChat, developer_key
 from agent.personality import Identity, SETTINGS
 from agent.provider import ChatSession, ModelError, echo_reply
 from agent.remote import RemoteChat
+from memory.manager import Memory
 
 
 def read_message() -> Optional[str]:
@@ -28,6 +29,9 @@ def chat(reply, *, voice=False, builtin=False):
     if isinstance(reply, ChatSession):
         try:
             reply.identity = Identity(SETTINGS)
+            if SETTINGS is not None:
+                reply.memory = Memory(SETTINGS.with_name("memory.sqlite3"))
+                reply.voice_mode = voice
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise ModelError("无法读取 .local/identity.json，请检查昵称和回应设置。") from exc
         print(f"我叫{reply.identity.name}。输入 /name 查看改名用法。")
@@ -59,9 +63,26 @@ def chat(reply, *, voice=False, builtin=False):
     run_loop(receive=receive, reply=respond, send=show_reply)
 
 
+def manage_memory():
+    memory = Memory(SETTINGS.with_name("memory.sqlite3"))
+    print("本地记忆管理。输入 /memories 查看，/remember 内容 添加，/forget 编号 删除，/exit 退出。")
+    print(memory.prepare("/memories", []).reply)
+
+    def manage(text):
+        if len(text) > 500:
+            return "请控制在 500 字以内。"
+        if not text.startswith(("/memories", "/forget", "/remember")) and text not in (
+                "确认删除", "取消", "下一页", "查看记忆", "清空记忆"):
+            return "请使用 /memories、/remember 或 /forget。"
+        return memory.prepare(text, []).reply or "请检查命令。"
+
+    run_loop(read_message, manage, print)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="小羊只使用 OpenAI 官方 API，云端需确认。")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--memory", action="store_true", help="在本机查看、添加或删除记忆，无需 API")
     modes.add_argument("--echo", action="store_true", help="只复述输入，无需模型")
     modes.add_argument("--server", action="store_true", help="通过自有网关调用 OpenAI，可能计费")
     modes.add_argument("--openai", action="store_true", help="使用 OpenAI 官方 API（默认）")
@@ -74,11 +95,13 @@ def main() -> int:
         parser.error("--silent 只能配合 --voice-test 使用")
     if args.builtin and not (args.voice or args.voice_test):
         parser.error("--builtin 需配合 --voice 或 --voice-test 使用")
-    if args.voice and (args.echo or args.server or args.voice_test):
-        parser.error("--voice 不可配合 --echo、--server 或 --voice-test")
+    if args.voice and (args.echo or args.server or args.voice_test or args.memory):
+        parser.error("--voice 不可配合 --memory、--echo、--server 或 --voice-test")
 
     try:
-        if args.voice_test:
+        if args.memory:
+            manage_memory()
+        elif args.voice_test:
             from voice.stt import listen, prepare
             from voice.tts import speak
             prepare()
@@ -103,13 +126,13 @@ def main() -> int:
             url = os.getenv("LAMB_SERVER_URL", "").strip()
             model = RemoteChat(url, os.getenv("LAMB_DEVICE_TOKEN", "").strip())
             print(f"小羊 · 机器人服务 {url}（/clear 清空上下文，/exit 退出）")
-            print("普通对话会发送昵称、本轮输入和最近 3 轮对话给自有网关和 OpenAI，可能计费。")
+            print("姓名、喜好和聊天要点自动保存在本机。普通对话会发送相关记忆、昵称、本轮输入和最近 3 轮对话给自有网关和 OpenAI，可能计费。")
             if input("输入 SERVER 确认，其他输入取消：").strip() != "SERVER":
                 return 0
             chat(model)
         else:
             print(f"小羊 · OpenAI {OPENAI_MODEL}（/clear 清空上下文，/exit 退出）")
-            print("仅限支持地区。昵称、当前输入和最近 3 轮对话将发送给 OpenAI，消耗额度或计费。")
+            print("仅限支持地区。姓名、喜好和聊天要点自动保存在本机。相关记忆、昵称、当前输入和最近 3 轮对话将发送给 OpenAI，消耗额度或计费。")
             if args.voice:
                 print("听写和朗读都在本机完成，转写经你确认后发送。")
             if input("输入 OPENAI 确认，其他输入取消：").strip() != "OPENAI":

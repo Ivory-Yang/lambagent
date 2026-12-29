@@ -29,8 +29,10 @@ class RemoteChat(ChatSession):
             raise ModelError("请检查 LAMB_DEVICE_TOKEN。")
         self.headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
-    def generate(self, name, history, text):
+    def generate(self, name, history, text, *, memories=()):
         payload = {"name": name, "history": history, "text": text}
+        if memories:
+            payload["memories"] = list(memories)
         options = {"context": tls_context()} if self.connect is HTTPSConnection else {}
         connection = self.connect(self.host, self.port, timeout=40, **options)
         try:

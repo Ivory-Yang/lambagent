@@ -13,6 +13,7 @@ from agent.openai_chat import MODEL, OpenAIChat, developer_key
 from agent.personality import Identity, SETTINGS
 from agent.provider import HISTORY_TURNS, ModelError
 from voice import board, dialogue
+from memory.manager import Memory
 from protocol import PORT, PRIVATE, encode, lan_ip, message, server_ip, token
 
 WAKE_MODE = "mie-mie-v1"
@@ -24,16 +25,17 @@ def backend(echo=False):
     identity = Identity(SETTINGS)
     model = OpenAIChat(api_key=developer_key())
 
-    def answer(history, text, *, spoken=False):
+    def answer(history, text, *, spoken=False, memories=()):
+        options = {"memories": memories} if memories else {}
         if spoken:
             direct = dialogue.quick_reply(text, identity)
             if direct is not None:
                 return direct
-            reply = model.generate(identity.name, history, text, spoken=True)
+            reply = model.generate(identity.name, history, text, spoken=True, **options)
             return dialogue.short_reply(reply)
         if text.rstrip("，,。.!！?？～~").strip() == identity.name:
             return identity.greeting
-        return model.generate(identity.name, history, text)
+        return model.generate(identity.name, history, text, **options)
 
     return answer
 
@@ -121,6 +123,8 @@ class Handler(BaseHTTPRequestHandler):
                 transcript = " ".join(board.transcribe(raw).split())
                 if dialogue.finished(transcript):
                     srv.take_retry()
+                    if srv.memory:
+                        srv.memory.reset()
                     print("已结束这次语音对话。", flush=True)
                     return self.reply(204)
                 if not any(c.isalnum() for c in transcript):
@@ -138,6 +142,8 @@ class Handler(BaseHTTPRequestHandler):
             now = time.monotonic()
             if now - srv.last > 600 or text == "/clear":
                 srv.history.clear()
+                if srv.memory:
+                    srv.memory.reset()
             if text == "/clear":
                 if voice:
                     return self.send_body(200, board.synthesize("已清空本轮对话。"), board.MIME)
@@ -147,7 +153,12 @@ class Handler(BaseHTTPRequestHandler):
             srv.last = now
             try:
                 generate = srv.voice_generate if voice and srv.voice_generate else srv.generate
-                answer = generate(list(srv.history), text)
+                turn = srv.memory.prepare(text, srv.history, spoken=voice) if srv.memory else None
+                if turn and turn.reply is not None:
+                    answer = turn.reply
+                else:
+                    options = {"memories": turn.memories} if turn and turn.memories else {}
+                    answer = generate(list(srv.history), text, **options)
                 if not isinstance(answer, str) or not answer.strip() or len(encode(dict(reply=answer))) >= 4096:
                     return self.reply(502)
             except ModelError as exc:
@@ -162,10 +173,12 @@ class Handler(BaseHTTPRequestHandler):
             if voice:
                 pcm = board.synthesize(answer)
                 self.send_body(200, pcm, board.MIME)
-                srv.history.append((text, answer))
+                if turn is None or turn.keep:
+                    srv.history.append((text, answer))
                 print(f"已向小羊发送 {len(pcm) / (2 * board.RATE):.1f} 秒语音。", flush=True)
                 return
-            srv.history.append((text, answer))
+            if turn is None or turn.keep:
+                srv.history.append((text, answer))
             self.reply(200, reply=answer)
         except ValueError:
             return self.reply(400)
@@ -178,7 +191,8 @@ class Handler(BaseHTTPRequestHandler):
 
 class Gateway(ThreadingHTTPServer):
     # TLS 握手在有超时的工作线程内完成，单个慢连接不会阻塞心跳。
-    def __init__(self, generate, ip, port=PORT, *, voice=False, wake=False, voice_generate=None):
+    def __init__(self, generate, ip, port=PORT, *, voice=False, wake=False, voice_generate=None, memory=None):
+        self.memory = memory
         self.wake = wake
         self.voice = voice or wake
         self.voice_generate = voice_generate
@@ -207,6 +221,10 @@ class Gateway(ThreadingHTTPServer):
             return available
 
     def board_seen(self, *, standby=False, start=False):
+        if start and self.memory:
+            # A new wake must not confirm a deletion from a previous conversation.
+            with self.lock:
+                self.memory.reset()
         # 只使用鉴权成功的设备请求判断在线状态，Mac 自检不算主板上线。
         with self.status_lock:
             if start:
@@ -274,11 +292,12 @@ def main():
             print("简短对话已开启。常用问候由本机回应，其他问题会自动发送给 OpenAI。")
     ip = server_ip()
     if not args.echo:
-        print(f"小羊 · OpenAI {MODEL}，仅限支持地区。设备消息、昵称及最近 3 轮对话将发送给 OpenAI，可能计费。")
+        print(f"小羊 · OpenAI {MODEL}，仅限支持地区。姓名、喜好和聊天要点自动保存在这台 Mac。设备消息、相关记忆、昵称及最近 3 轮对话将发送给 OpenAI，可能计费。")
         if input("输入 OPENAI 确认，其他输入取消：").strip() != "OPENAI":
             return
     generate = backend(args.echo)
     with Gateway(generate, ip, voice=args.voice, wake=args.wake,
+                 memory=None if args.echo else Memory(SETTINGS.with_name("memory.sqlite3")),
                  voice_generate=partial(generate, spoken=True)) as server:
         print("小羊 HTTPS 服务已启动", server.server_address, "回显测试" if args.echo else f"OpenAI {MODEL}", flush=True)
         if args.voice:
