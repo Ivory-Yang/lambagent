@@ -9,7 +9,7 @@ from test_link import SerialStub
 
 
 class EnrollmentTest(unittest.TestCase):
-    def port(self, *replies, version="v6.2"):
+    def port(self, *replies, version="v6.3"):
         return SerialStub("LAMB READY d4eee4 " + version, "LAMB UNCONFIGURED",
                           *("LAMB " + line for line in replies))
 
@@ -27,9 +27,14 @@ class EnrollmentTest(unittest.TestCase):
                          "LEARN_SAMPLE 3", "LEARN_SAVED")
         output = self.invoke(port, "--volume", "5", "--learn-wake")
         self.assertEqual(port.sent, [b"VOLUME 5\n", b"LEARN\n"])
-        for prompt in ("5%", "BOOT", "1/3", "重说", "2/3", "3/3", "已保存"):
+        for prompt in ("5%", "小羊", "BOOT", "1/3", "重说", "2/3", "3/3", "已保存"):
             self.assertIn(prompt, output)
         self.assertNotIn("WAKE_", output)
+
+    def test_sensitive_firmware_uses_generic_wake_without_learning(self):
+        port = self.port("PROFILE 0", version="v6.3.1")
+        self.assertIn("仅使用通用", self.invoke(port, "--wake-status"))
+        self.assertEqual(port.sent, [b"LEARN_STATUS\n"])
 
     def test_status_and_forget(self):
         for arg, reply, command, output in [
@@ -71,8 +76,8 @@ class EnrollmentTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.invoke(port, *args)
             self.assertFalse(port.sent)
-        for version in ("v4", "v5", "v6", "v6.1"):
+        for version in ("v4", "v5", "v6", "v6.1", "v6.2"):
             port = self.port(version=version)
-            with self.assertRaisesRegex(SystemExit, "v6.2"):
+            with self.assertRaisesRegex(SystemExit, "v6.3"):
                 self.invoke(port, "--volume", "5", "--learn-wake")
             self.assertFalse(port.sent)

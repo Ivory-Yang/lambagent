@@ -1,4 +1,4 @@
-// Isolated Mandarin "mie mie". Compare spectral shape and syllable timing
+// Isolated Mandarin "xiao yang". Compare spectral shape and syllable timing
 // to positive and competing words. Same code runs on the host and ESP32.
 #include "wake.h"
 #include <math.h>
@@ -71,8 +71,8 @@ static bool extract(const int16_t *x, int n, wake_work_t *w) {
     int trim = peak / 9;
     // The live gate supplies 420 ms of trailing quiet. Use its noise level
     // to keep the pre-roll and quiet tail out of the word's time axis.
+    int noise = 0;
     if (n >= 8000) {
-        int noise = 0;
         for (int b = 1; b <= 20; ++b) noise += energy(x+n-b*160);
         noise /= 20;
         if (noise*3 < peak && noise*2 > trim) trim = noise*2;
@@ -81,6 +81,7 @@ static bool extract(const int16_t *x, int n, wake_work_t *w) {
     while (first+160 <= last && energy(x+first) < trim) first += 160;
     while (last-160 >= first && energy(x+last-160) < trim) last -= 160;
     if (last-first < 4000 || last-first > 27200) return false;
+    const float noise_ratio = (float)noise / peak;
     float mean[BAND] = {0}, background[BAND] = {0};
     // Only use noise measurements if there is a full quiet tail.
     if (n-last >= 3200) {
@@ -105,7 +106,12 @@ static bool extract(const int16_t *x, int n, wake_work_t *w) {
             f[b] = logf(f[b] + .0005f*power);
             avg += f[b]/BAND;
         }
-        float loud = (float)energy(x+index+120)/peak;
+        // Suppress the noise floor between syllables as well as in the spectrum.
+        float loud = (float)energy(x+index+120) / peak;
+        if (noise_ratio > 0 && noise_ratio < .34f) {
+            float floor_power = noise_ratio * noise_ratio;
+            loud = sqrtf(fmaxf(0, loud*loud - floor_power) / (1 - floor_power));
+        }
         float weight = fminf(1, loud*5);
         for (int b = 0; b < BAND; b++) {
             f[b] = (f[b]-avg)*weight;
@@ -220,7 +226,7 @@ bool wake_match(const int16_t *x, int n, wake_work_t *w) {
         if (matched) return true;
     }
     // Require both an absolute match and a margin over the closest rival.
-    return yes <= 94 && no != INT_MAX && yes*100 < no*(yes <= 80 ? 87 : 79);
+    return yes <= 112 && no != INT_MAX && yes*100 < no*(yes <= 94 ? 90 : 86);
 }
 
 bool wake_feed(wake_gate_t *g, const int16_t *block) {
@@ -231,8 +237,9 @@ bool wake_feed(wake_gate_t *g, const int16_t *block) {
         if (g->warm > 15 && (!g->noise || e*32 < g->noise)) g->noise = e*32;
         return false;
     }
-    bool personal = g->learn || local_profile.format == WAKE_PROFILE_FORMAT;
-    int gate = g->noise * (personal ? 5 : 6) / 64;
+    // Noise is scaled by 32. Require 2.5x background for three frames
+    // even without a personal profile. Matching still needs both syllables.
+    int gate = g->noise * 5 / 64;
     if (gate < 16) gate = 16;
     if (gate > 600) gate = 600;
     bool loud = e > gate;
@@ -259,7 +266,7 @@ bool wake_feed(wake_gate_t *g, const int16_t *block) {
     if (g->speech && (g->silence >= 42 || g->used >= WAKE_MAX_SAMPLES)) {
         g->skip = g->silence < 42;
         bool match = false;
-        if (!g->skip && g->speech >= (personal ? 12 : 15)) {
+        if (!g->skip && g->speech >= 12) {
             if (g->learn) {
                 // The stock templates may reject precisely the word being taught.
                 int clipped = 0;

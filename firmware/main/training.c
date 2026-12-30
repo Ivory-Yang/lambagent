@@ -9,6 +9,9 @@
 #include "audio.h"
 #include "enrollment.h"
 
+// Keep the previous wake word separate so a rollback can still use it.
+#define PROFILE_KEY "xiao_yang"
+
 enum { IDLE, ARMED, RECORD, CANCEL, SAVE, FORGET };
 static atomic_int state;
 static atomic_bool loaded;
@@ -19,7 +22,7 @@ void training_init(void) {
     if (nvs_open("wake", NVS_READONLY, &db) != ESP_OK) return;
     wake_profile_t p = {0};
     size_t n = sizeof(p);
-    if (nvs_get_blob(db, "profile", &p, &n) == ESP_OK && n == sizeof(p))
+    if (nvs_get_blob(db, PROFILE_KEY, &p, &n) == ESP_OK && n == sizeof(p))
         atomic_store(&loaded, wake_set_profile(&p));
     explicit_bzero(&p, sizeof(p));
     nvs_close(db);
@@ -28,8 +31,8 @@ void training_init(void) {
 static bool persist(const wake_profile_t *p) {
     nvs_handle_t db;
     if (nvs_open("wake", NVS_READWRITE, &db) != ESP_OK) return false;
-    esp_err_t err = p ? nvs_set_blob(db, "profile", p, sizeof(*p)) :
-                        nvs_erase_key(db, "profile");
+    esp_err_t err = p ? nvs_set_blob(db, PROFILE_KEY, p, sizeof(*p)) :
+                        nvs_erase_key(db, PROFILE_KEY);
     if (!p && err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
     if (err == ESP_OK) err = nvs_commit(db);
     nvs_close(db);

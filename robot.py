@@ -10,8 +10,9 @@ import time
 from protocol import message, server_ip, token
 
 READY = "READY d4eee4 v4"
-WAKE_VERSION = "READY d4eee4 v6.2"
-VOLUME_VERSIONS = {"READY d4eee4 v6.1", WAKE_VERSION}
+WAKE_VERSION = "READY d4eee4 v6.3.2"
+WAKE_VERSIONS = {"READY d4eee4 v6.3", "READY d4eee4 v6.3.1", WAKE_VERSION}
+VOLUME_VERSIONS = {"READY d4eee4 v6.1", "READY d4eee4 v6.2", *WAKE_VERSIONS}
 STATES = {"UNCONFIGURED", "ONLINE", "CONNECTING"}
 ERRORS = {
     "NO_LINK": "Wi-Fi 已断开，请等待重连。",
@@ -157,10 +158,10 @@ def learn_wake(port):
         send(port, b"LEARN")
         wake_response(port, {"LEARN_WAIT"})
         print("请在 5 分钟内短按一次 BOOT。按下后安静等 2 秒，距麦克风 15–25 厘米，"
-              "连读「咩咩」三遍，每遍间隔 2 秒，30 秒内完成。按 Ctrl+C 取消。", flush=True)
+              "连读「小羊」三遍，每遍间隔 2 秒，30 秒内完成。按 Ctrl+C 取消。", flush=True)
         print("学习时没有提示音。主板只保存量化特征，保留通用唤醒。", flush=True)
         wake_response(port, {"LEARN_READY"}, 310)
-        print("开始学习，请按上述节奏说「咩咩」。", flush=True)
+        print("开始学习，请按上述节奏说「小羊」。", flush=True)
         deadline = time.monotonic() + 40
         while True:
             msg = wake_response(port, {"LEARN_SAMPLE", "LEARN_RETRY", "LEARN_SAVED"},
@@ -169,7 +170,7 @@ def learn_wake(port):
                 print("已保存个人唤醒特征。", flush=True)
                 return
             if msg == "LEARN_RETRY":
-                print("这一遍没听清，请稍等 2 秒后重说「咩咩」。", flush=True)
+                print("这一遍没听清，请稍等 2 秒后重说「小羊」。", flush=True)
             elif re.fullmatch(r"LEARN_SAMPLE [123]", msg):
                 print(f"已采集 {msg[-1]}/3 遍。", flush=True)
             else:
@@ -181,7 +182,7 @@ def learn_wake(port):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="小羊 v6.2 USB 控制台。默认只检查 Wi-Fi。")
+    parser = argparse.ArgumentParser(description="小羊 v6.3.2 USB 控制台。默认只检查 Wi-Fi。")
     parser.add_argument("--wifi", metavar="SSID", help="配置 2.4 GHz Wi-Fi，密码在终端输入")
     parser.add_argument("--pair", action="store_true", help="通过 USB 写入服务器地址和令牌")
     parser.add_argument("--volume", nargs="?", const="read", metavar="1-100",
@@ -192,7 +193,7 @@ def main():
     group.add_argument("--interactive", action="store_true", help="连续对话，/clear 清空，/exit 退出")
     group.add_argument("--talk", action="store_true", help="启动主板语音，等同按一下 BOOT")
     group.add_argument("--stop", action="store_true", help="停止主板语音")
-    group.add_argument("--learn-wake", action="store_true", help="在主板上学习三遍「咩咩」（v6.2）")
+    group.add_argument("--learn-wake", action="store_true", help="在主板上学习三遍「小羊」（v6.3）")
     group.add_argument("--wake-status", action="store_true", help="查询是否已保存个人唤醒特征")
     group.add_argument("--forget-wake", action="store_true", help="删除个人唤醒特征，保留通用唤醒")
     args = parser.parse_args()
@@ -209,8 +210,8 @@ def main():
         version = wait(port, {"READY"})
         if version not in {READY, "READY d4eee4 v5", "READY d4eee4 v6", *VOLUME_VERSIONS}:
             raise SystemExit("请检查主板身份和通信固件版本，当前控制台需要 v4、v5 或 v6。")
-        if wake_action and version != WAKE_VERSION:
-            raise SystemExit("个人唤醒设置需要 v6.2 固件。")
+        if wake_action and version not in WAKE_VERSIONS:
+            raise SystemExit("个人唤醒设置需要 v6.3 固件。")
         status = wait(port, STATES)
         if args.volume is not None:
             if version not in VOLUME_VERSIONS:

@@ -57,7 +57,15 @@ class ShortConversation(test_link.LocalGateway, unittest.TestCase):
         self.assertEqual(api.call_count, 2)
 
     @patch("server.OpenAIChat._request")
+    def test_manual_mode_closes_on_unrecognized_noise(self, api):
+        self.say("……", 204)
+        self.assertFalse(self.gateway.history)
+        self.assertFalse(self.gateway.retry_available)
+        api.assert_not_called()
+
+    @patch("server.OpenAIChat._request")
     def test_one_retry_per_conversation(self, api):
+        self.gateway.wake = True
         self.assertIsNone(self.say("……"))
         self.assertIn("听得到", self.say("能听到吗？"))
         self.say("", 204)

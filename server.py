@@ -17,7 +17,7 @@ from voice import board, dialogue
 from memory.manager import Memory, Turn
 from protocol import PORT, PRIVATE, encode, lan_ip, message, server_ip, token
 
-WAKE_MODE = "mie-mie-v1"
+WAKE_MODE = "xiao-yang-v1"
 
 
 def backend(echo=False, *, identity=None):
@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         standby = (status == 200 and self.path == "/v1/health"
-                   and self.headers.get("X-Lamb-Standby") == "v6")
+                   and self.headers.get("X-Lamb-Standby") == "v6.3")
         if standby and self.server.wake:
             self.send_header("X-Lamb-Wake", WAKE_MODE)
         self.send_header("Cache-Control", "no-store")
@@ -133,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
                     print("已结束这次语音对话。", flush=True)
                     return self.reply(204)
                 if not any(c.isalnum() for c in transcript):
-                    if srv.take_retry():
+                    if srv.take_retry() and srv.wake:
                         # v6.2 treats 204 as the end. A short silent PCM buffer lets
                         # it sound the normal listening cue once without extra speech.
                         print("没听清，听到提示音后可再说一次。", flush=True)
@@ -245,7 +245,7 @@ class Gateway(ThreadingHTTPServer):
             self.last_seen = time.monotonic()
             self.wait_since = None
         if first and standby:
-            action = "稍等一秒后喊「咩咩」" if self.wake else "短按 BOOT"
+            action = "稍等一秒后喊「小羊」" if self.wake else "短按 BOOT"
             print(f"已连接小羊，{action}。听到高提示音后再说问题。", flush=True)
 
     def service_actions(self):
@@ -288,7 +288,7 @@ def main():
     parser = argparse.ArgumentParser(description="小羊局域网 HTTPS 服务")
     parser.add_argument("--echo", action="store_true", help="只回显文字，不加载模型")
     parser.add_argument("--voice", action="store_true", help="按键语音模式（v5 或 v6）")
-    parser.add_argument("--wake", action="store_true", help="启用主板本地咩咩唤醒（v6）")
+    parser.add_argument("--wake", action="store_true", help="启用主板本地「小羊」唤醒（v6.3）")
     args = parser.parse_args()
     if args.wake:
         args.voice = True
@@ -296,10 +296,11 @@ def main():
         from voice.stt import prepare
         prepare()
         if args.wake:
-            print("待机时主板持续在本地识别「咩咩」，不上传待机声音。按 Ctrl+C 关停服务。")
-            print("说「再见」、静音约 8 秒或按 BOOT 可退出当前对话，随后继续等待唤醒。")
+            print("待机时主板持续在本地识别「小羊」，不上传待机声音。按 Ctrl+C 关停服务。")
+            print("说「再见」或按 BOOT 可退出当前对话，随后继续等待唤醒。")
         else:
-            print("按一下 BOOT，听到提示音后说话。再次按下可结束。Mac 本机听写和合成。")
+            print("按键模式，待机时不监听唤醒词。短按 BOOT 开始，再按一次结束。")
+        print("v6.3.2 每轮高提示音后等待 5 秒，未检测到说话就结束本次对话。")
         if not args.echo:
             print("简短对话已开启。常用问候由本机回应，其他问题会自动发送给 OpenAI。")
     ip = server_ip()

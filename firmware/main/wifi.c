@@ -34,7 +34,7 @@ static bool online, pending;
 static int64_t retry_at, deadline;
 static unsigned delay_s = 1;
 static int64_t now(void) { return esp_timer_get_time() / 1000; }
-#define READY "LAMB READY d4eee4 v6.2"
+#define READY "LAMB READY d4eee4 v6.3.2"
 
 static void changed(void *arg, esp_event_base_t base, int32_t id, void *data) {
     notice_t msg = {0};

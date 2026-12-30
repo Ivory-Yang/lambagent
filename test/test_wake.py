@@ -11,7 +11,7 @@ from voice import board
 
 
 class WakeTests(test_link.LocalGateway, unittest.TestCase):
-    def get(self, path, *, token="a", standby="v6", trigger=server.WAKE_MODE):
+    def get(self, path, *, token="a", standby="v6.3", trigger=server.WAKE_MODE):
         with socket.create_connection(self.gateway.server_address, timeout=3) as raw:
             with self.ctx.wrap_socket(raw, server_hostname="lamb.local") as tls:
                 client = HTTPConnection("lamb.local")
@@ -53,8 +53,10 @@ class WakeTests(test_link.LocalGateway, unittest.TestCase):
     def test_wake_does_not_send_standby_audio_or_call_model(self, transcribe):
         self.gateway.wake = self.gateway.voice = True
         self.gateway.generate = Mock()
-        self.assertEqual(self.get("/v1/health"), (200, "mie-mie-v1", b'{"ok":true}'))
-        self.assertEqual(self.get("/v1/health", standby="v5")[1], None)
+        self.assertEqual(self.get("/v1/health"), (200, "xiao-yang-v1", b'{"ok":true}'))
+        for previous in ("v5", "v6"):
+            self.assertIsNone(self.get("/v1/health", standby=previous)[1])
+        self.assertEqual(self.get("/v1/wake", trigger="mie-mie-v1")[0], 400)
         self.assertEqual(self.get("/v1/wake"), (204, None, b""))
         self.assertEqual(self.call(bytes(3200), path="/v1/wake", mime=board.MIME)[0], 404)
         transcribe.assert_not_called()
@@ -90,12 +92,14 @@ class WakeTests(test_link.LocalGateway, unittest.TestCase):
         self.gateway.generate.assert_called_once_with([], "你好")
 
     def test_v6_image(self):
-        image = protocol.HOME / "release/lamb_v6_2.bin"
+        image = protocol.HOME / "release/lamb_v6_3_2.bin"
         if not image.is_file():
             self.skipTest("请先运行 build_firmware.sh")
         data = image.read_bytes()
         self.assertLessEqual(len(data), 0x100000)
-        for expected in (b"LAMB READY d4eee4 v6.2", b"LAMB VOLUME %u", b"X-Lamb-Wake", b"X-Lamb-Trigger",
+        self.assertNotIn(b"mie-mie-v1", data)
+        self.assertIn(b"xiao_yang", data)
+        for expected in (b"LAMB READY d4eee4 v6.3.2", b"LAMB VOLUME %u", b"X-Lamb-Wake", b"X-Lamb-Trigger",
                          server.WAKE_MODE.encode(), b"LAMB WAKE_MATCH", b"LAMB WAKE_LEVEL", b"LAMB WAKE_LOCAL",
                          b"LAMB LEARN_SAVED", b"LAMB LEARN_READY", b"LAMB PROFILE %d", b"LAMB WAKE_SCORE",
                          (protocol.HOME / "firmware/main/ca.pem").read_bytes(),

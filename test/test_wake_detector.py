@@ -49,6 +49,19 @@ int main(int argc, char **argv) {
     patterns_end = db + fread(db, 1, sizeof(db), f);
     assert(feof(f) && patterns_end > patterns);
     fclose(f);
+    // A soft onset at 2.7 times steady background should start analysis
+    // without enrollment. Neither this short pulse nor idle noise may wake.
+    wake_gate_t gate = {0};
+    int16_t block[WAKE_BLOCK];
+    for (int frame = 0; frame < 105; ++frame) {
+        int amplitude = frame >= 50 && frame < 54 ? 270 : 100;
+        for (int j = 0; j < WAKE_BLOCK; ++j)
+            block[j] = j % 2 ? amplitude : -amplitude;
+        assert(!wake_feed(&gate, block));
+        if (frame == 49) assert(!gate.speech);
+        if (frame == 53) assert(gate.speech == 4);
+    }
+    assert(!gate.speech);
     wake_pattern_t examples[3] = {0};
     wake_profile_t profile;
     assert(!wake_choose(examples, &profile));

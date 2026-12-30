@@ -78,7 +78,7 @@ static bool valid_endpoint(const endpoint_t *ep) {
 
 static esp_err_t collect(esp_http_client_event_t *e) {
     if (e->event_id == HTTP_EVENT_ON_HEADER && !strcasecmp(e->header_key, "X-Lamb-Wake")) {
-        allow_wake = !strcmp(e->header_value, "mie-mie-v1");
+        allow_wake = !strcmp(e->header_value, "xiao-yang-v1");
     }
     if (e->event_id == HTTP_EVENT_ON_DATA && e->data_len > 0) {
         if (received + e->data_len >= sizeof(response)) {
@@ -111,7 +111,7 @@ static void request(job_t *job) {
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     esp_err_t err = client ? esp_http_client_set_header(client, "Authorization", auth) : ESP_FAIL;
     if (err == ESP_OK && job->heartbeat) {
-        err = esp_http_client_set_header(client, "X-Lamb-Standby", "v6");
+        err = esp_http_client_set_header(client, "X-Lamb-Standby", "v6.3");
     }
     if (err == ESP_OK && chat) {
         err = esp_http_client_set_header(client, "Content-Type", "text/plain; charset=utf-8");
@@ -201,7 +201,7 @@ static int exchange(job_t *job, int16_t *in, int frames, int16_t *out) {
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     esp_err_t err = c ? esp_http_client_set_header(c, "Authorization", auth) : ESP_FAIL;
     if (err == ESP_OK && job->wake)
-        err = esp_http_client_set_header(c, "X-Lamb-Trigger", "mie-mie-v1");
+        err = esp_http_client_set_header(c, "X-Lamb-Trigger", "xiao-yang-v1");
     if (err == ESP_OK && frames)
         err = esp_http_client_set_header(c, "Content-Type", "application/x-lamb-pcm16");
     if (err == ESP_OK && frames) err = esp_http_client_set_post_field(c, (char *)in, frames*2);

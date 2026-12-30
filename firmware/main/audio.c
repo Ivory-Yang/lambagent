@@ -2,6 +2,7 @@
 #include "audio.h"
 #include <stdatomic.h>
 #include "wake_gate.h"
+#include "turn_gate.h"
 #include "esp_heap_caps.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,7 +10,7 @@
 #include "driver/i2s_std.h"
 #include "driver/gpio.h"
 
-enum { BLOCK = 160 }; // 10 ms
+enum { BLOCK = AUDIO_RATE / 100 }; // 10 ms
 static int32_t rxbuf[BLOCK * 2];
 static int16_t txbuf[BLOCK * 2];
 static atomic_int volume = AUDIO_DEFAULT_VOLUME;
@@ -97,7 +98,8 @@ static bool read_block(i2s_chan_handle_t rx) {
 // Left slot only. High pass to remove mic bias. Compare mean absolute
 // amplitude to the noise floor measured before the listening cue.
 static int record(i2s_chan_handle_t rx, int16_t *pcm, audio_active_t active) {
-    int dc = 0, floor = 0, peak = 0, voiced = 0, quiet = 0;
+    int dc = 0, floor = 0, peak = 0;
+    turn_gate_t turn = {0};
     for (int b = -70; b < INPUT_FRAMES/BLOCK; b++) {
         if (!active()) return -1;
         if (b == 0) {
@@ -126,12 +128,10 @@ static int record(i2s_chan_handle_t rx, int16_t *pcm, audio_active_t active) {
         int gate = floor * 3 / 20;
         if (gate < 20) gate = 20;
         if (gate > 600) gate = 600;
-        if (level > gate) { voiced++; quiet = 0; }
-        else quiet++;
-        if ((voiced >= 12 && quiet >= 100) || (voiced < 12 && b >= 799) ||
-            b == INPUT_FRAMES/BLOCK-1) {
-            printf("LAMB LEVEL noise=%d peak=%d voice_ms=%d\n", floor/20, peak, voiced*10);
-            return voiced >= 12 ? (b+1)*BLOCK : 0;
+        turn_result_t result = turn_feed(&turn, level > gate);
+        if (result != TURN_LISTEN || b == INPUT_FRAMES/BLOCK-1) {
+            printf("LAMB LEVEL noise=%d peak=%d voice_ms=%d\n", floor/20, peak, turn.voiced*10);
+            return result == TURN_TIMEOUT ? 0 : (b+1)*BLOCK;
         }
     }
     return -1;
