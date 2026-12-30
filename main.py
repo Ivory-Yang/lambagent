@@ -10,7 +10,7 @@ from agent.openai_chat import MODEL as OPENAI_MODEL, OpenAIChat, developer_key
 from agent.personality import Identity, SETTINGS
 from agent.provider import ChatSession, ModelError, echo_reply
 from agent.remote import RemoteChat
-from agent.styles import Personalities, STYLES
+from agent.styles import DEFAULT, Personalities, STYLES, VOICES
 from memory.manager import Memory
 
 
@@ -42,7 +42,11 @@ def chat(reply, *, voice=False, builtin=False):
         print(f"{name}：{text}", flush=True)
         if voice:
             try:
-                speak(text, builtin=builtin)
+                style = reply.identity.styles.current if isinstance(reply, ChatSession) else DEFAULT
+                if style == DEFAULT:
+                    speak(text, builtin=builtin)
+                else:
+                    speak(text, builtin=builtin, personality=style)
             except ModelError as exc:
                 print(exc)
 
@@ -69,7 +73,7 @@ def manage_personality():
     options = {str(i): name for i, name in enumerate(STYLES, 1)}
     print(styles.status())
     for number, name in options.items():
-        print(f"{number}  {name}　{STYLES[name].hello}")
+        print(f"{number}  {name}　{VOICES[name][0]}　{STYLES[name].hello[0]}")
     print("输入编号或性格名称即可切换。输入 /exit 退出。")
 
     def manage(text):
@@ -80,16 +84,17 @@ def manage_personality():
 
 def manage_memory():
     memory = Memory(SETTINGS.with_name("memory.sqlite3"))
-    print("本地记忆管理。输入 /memories 查看，/remember 内容 添加，/forget 编号 删除，/exit 退出。")
+    styles = Personalities(SETTINGS.with_name("personality.json"))
+    print("本地记忆管理。输入 /bond 查看熟悉度，/memories 查看，/remember 内容 添加，/forget 编号 删除，/exit 退出。")
     print(memory.prepare("/memories", []).reply)
 
     def manage(text):
         if len(text) > 500:
             return "请控制在 500 字以内。"
-        if not text.startswith(("/memories", "/forget", "/remember")) and text not in (
-                "确认删除", "取消", "下一页", "查看记忆", "清空记忆"):
+        if not text.startswith(("/memories", "/forget", "/remember", "/address", "/bond")) and text not in (
+                "确认删除", "取消", "下一页", "查看记忆", "清空记忆", "查看熟悉度", "重置熟悉度", "恢复默认称呼"):
             return "请使用 /memories、/remember 或 /forget。"
-        return memory.prepare(text, []).reply or "请检查命令。"
+        return memory.prepare(text, [], personality=styles.current).reply or "请检查命令。"
 
     run_loop(read_message, manage, print)
 
@@ -144,13 +149,13 @@ def main() -> int:
             url = os.getenv("LAMB_SERVER_URL", "").strip()
             model = RemoteChat(url, os.getenv("LAMB_DEVICE_TOKEN", "").strip())
             print(f"小羊 · 机器人服务 {url}（/clear 清空上下文，/exit 退出）")
-            print("姓名、喜好和聊天要点自动保存在本机。普通对话会发送相关记忆、昵称、性格、本轮输入和最近 3 轮对话给自有网关和 OpenAI，可能计费。")
+            print("姓名、喜好和聊天要点自动保存在本机。普通对话会发送相关记忆、昵称、性格、熟悉阶段、相处设置、本轮输入和最近 3 轮对话给自有网关和 OpenAI，可能计费。")
             if input("输入 SERVER 确认，其他输入取消：").strip() != "SERVER":
                 return 0
             chat(model)
         else:
             print(f"小羊 · OpenAI {OPENAI_MODEL}（/clear 清空上下文，/exit 退出）")
-            print("仅限支持地区。姓名、喜好和聊天要点自动保存在本机。相关记忆、昵称、性格、当前输入和最近 3 轮对话将发送给 OpenAI，消耗额度或计费。")
+            print("仅限支持地区。姓名、喜好和聊天要点自动保存在本机。相关记忆、昵称、性格、熟悉阶段、相处设置、当前输入和最近 3 轮对话将发送给 OpenAI，消耗额度或计费。")
             if args.voice:
                 print("听写和朗读都在本机完成，转写经你确认后发送。")
             if input("输入 OPENAI 确认，其他输入取消：").strip() != "OPENAI":

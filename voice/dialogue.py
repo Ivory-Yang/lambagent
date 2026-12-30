@@ -12,19 +12,22 @@ def finished(text):
     }
 
 
-def short_reply(text):
+def short_reply(text, *, limit=48):
     """Prefer complete sentences and keep the spoken words in conversation history."""
     clean = " ".join(re.sub(r"[\[\]*#`]", "", text).split())
     sentences = re.findall(r"[^。！？!?]+[。！？!?]*", clean)
     if not sentences:
         return ""
+    reply = ""
+    for sentence in (sentences if limit > 48 else sentences[:2]):
+        if len(reply + sentence) > limit:
+            break
+        reply += sentence
+    if reply:
+        return reply
     first = sentences[0]
-    if len(sentences) > 1 and len(first + sentences[1]) <= 48:
-        return first + sentences[1]
-    if len(first) <= 48:
-        return first
     # If a long answer has no sentence break, stop at a clause when possible.
-    cut = max(first.rfind(mark, 12, 48) for mark in "，,；;")
+    cut = max(first.rfind(mark, 12, limit) for mark in "，,；;")
     if cut > 0:
         return first[:cut].rstrip() + "。"
-    return first[:47].rstrip() + "…"
+    return first[:limit-1].rstrip() + "…"

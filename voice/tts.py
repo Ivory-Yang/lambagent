@@ -7,25 +7,38 @@ import tempfile
 from pathlib import Path
 
 from agent.provider import ModelError
+from agent.styles import DEFAULT, VOICES
 
 
-def speak(text, *, builtin=False):
+def say_commands(personality):
+    _, voice, rate = VOICES[personality]
+    for name in dict.fromkeys((voice, VOICES[DEFAULT][1])):
+        yield ["/usr/bin/say", "-v", name, "-r", str(rate)]
+
+
+def speak(text, *, builtin=False, personality=DEFAULT):
     # 通过标准输入传文字，避免将聊天内容暴露在进程参数里。
     clean = re.sub(r"[\[\]*#`]", "", text).strip()
     if not clean:
         return
     env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR", "LANG") if k in os.environ}
     try:
-        command = ["/usr/bin/say", "-v", "Tingting", "-r", "185"]
+        output = []
         if builtin:
             from voice.stt import BINARY
             device = subprocess.check_output([str(BINARY), "--speaker"], text=True,
                                              env=env, timeout=10).strip()
             if not device.isdigit():
                 raise ModelError("没有找到 Mac 内置扬声器。")
-            command.extend(["-a", device])
-        subprocess.run(command, env=env,
-                       text=True, input=clean + "\n", check=True, timeout=120)
+            output = ["-a", device]
+        for command in say_commands(personality):
+            try:
+                subprocess.run(command + output, env=env, text=True, input=clean + "\n",
+                               check=True, timeout=120)
+                return
+            except subprocess.CalledProcessError:
+                continue
+        raise ModelError("本机朗读失败，请检查中文音色。")
     except (OSError, subprocess.SubprocessError):
         raise ModelError("本机朗读失败，请检查系统扬声器及普通话音色 Tingting。") from None
 

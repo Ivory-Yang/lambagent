@@ -11,8 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from agent.openai_chat import MODEL, OpenAIChat, developer_key
 from agent.personality import Identity, SETTINGS
-from agent.provider import HISTORY_TURNS, ModelError
-from agent.styles import DEFAULT, quick_reply
+from agent.provider import HISTORY_TURNS, ModelError, respond_turn
+from agent.styles import DEFAULT
 from voice import board, dialogue
 from memory.manager import Memory, Turn
 from protocol import PORT, PRIVATE, encode, lan_ip, message, server_ip, token
@@ -26,21 +26,9 @@ def backend(echo=False, *, identity=None):
     identity = identity or Identity(SETTINGS)
     model = OpenAIChat(api_key=developer_key())
 
-    def answer(history, text, *, spoken=False, memories=()):
-        options = {"memories": memories} if memories else {}
-        personality = identity.styles.current
-        if personality != DEFAULT:
-            options["personality"] = personality
-        if spoken or personality != DEFAULT:
-            direct = quick_reply(text, identity, personality)
-            if direct is not None:
-                return direct
-        if spoken:
-            reply = model.generate(identity.name, history, text, spoken=True, **options)
-            return dialogue.short_reply(reply)
-        if text.rstrip("，,。.!！?？～~").strip() == identity.name:
-            return identity.greeting
-        return model.generate(identity.name, history, text, **options)
+    def answer(history, text, *, spoken=False, memories=(), social=None):
+        return respond_turn(model.generate, identity, history, text, spoken=spoken,
+                            memories=memories, social=social)
 
     return answer
 
@@ -160,14 +148,18 @@ class Handler(BaseHTTPRequestHandler):
                 generate = srv.voice_generate if voice and srv.voice_generate else srv.generate
                 control = (srv.identity.style_command(text, srv.memory, spoken=voice)
                            if srv.identity else None)
+                personality = srv.identity.styles.current if srv.identity else DEFAULT
                 if control is not None:
                     turn = Turn(reply=control)
                 else:
-                    turn = srv.memory.prepare(text, srv.history, spoken=voice) if srv.memory else None
+                    turn = (srv.memory.prepare(text, srv.history, spoken=voice, personality=personality)
+                            if srv.memory else None)
                 if turn and turn.reply is not None:
                     answer = turn.reply
                 else:
                     options = {"memories": turn.memories} if turn and turn.memories else {}
+                    if turn and turn.social and srv.identity:
+                        options["social"] = turn.social
                     answer = generate(list(srv.history), text, **options)
                 if not isinstance(answer, str) or not answer.strip() or len(encode(dict(reply=answer))) >= 4096:
                     return self.reply(502)
@@ -181,15 +173,15 @@ class Handler(BaseHTTPRequestHandler):
             except UnicodeError:
                 return self.reply(502)
             if voice:
-                pcm = board.synthesize(answer)
+                pcm = board.synthesize(answer, personality=personality) if srv.identity else board.synthesize(answer)
                 self.send_body(200, pcm, board.MIME)
-                if turn is None or turn.keep:
-                    srv.history.append((text, answer))
                 print(f"已向小羊发送 {len(pcm) / (2 * board.RATE):.1f} 秒语音。", flush=True)
-                return
+            else:
+                self.reply(200, reply=answer)
             if turn is None or turn.keep:
-                srv.history.append((text, answer))
-            self.reply(200, reply=answer)
+                srv.history.append((text, turn.history_reply(answer) if turn else answer))
+                if turn:
+                    srv.memory.advance()
         except ValueError:
             return self.reply(400)
         except ModelError as exc:
@@ -302,10 +294,10 @@ def main():
             print("按键模式，待机时不监听唤醒词。短按 BOOT 开始，再按一次结束。")
         print("v6.3.2 每轮高提示音后等待 5 秒，未检测到说话就结束本次对话。")
         if not args.echo:
-            print("简短对话已开启。常用问候由本机回应，其他问题会自动发送给 OpenAI。")
+            print("人格对话已开启。常用问候由本机回应，其他问题会自动发送给 OpenAI。")
     ip = server_ip()
     if not args.echo:
-        print(f"小羊 · OpenAI {MODEL}，仅限支持地区。姓名、喜好和聊天要点自动保存在这台 Mac。设备消息、相关记忆、昵称、性格及最近 3 轮对话将发送给 OpenAI，可能计费。")
+        print(f"小羊 · OpenAI {MODEL}，仅限支持地区。姓名、喜好和聊天要点自动保存在这台 Mac。设备消息、相关记忆、昵称、性格、熟悉阶段、相处设置及最近 3 轮对话将发送给 OpenAI，可能计费。")
         if input("输入 OPENAI 确认，其他输入取消：").strip() != "OPENAI":
             return
     identity = None if args.echo else Identity(SETTINGS)

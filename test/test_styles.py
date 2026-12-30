@@ -138,6 +138,7 @@ class BoardStyleTests(test_link.LocalGateway, unittest.TestCase):
             with patch.object(board, "transcribe", return_value=words), \
                     patch.object(board, "synthesize", return_value=bytes(320)) as tts:
                 self.assertEqual(self.call(bytes(640), path="/v1/voice", mime=board.MIME)[0], 200)
+            self.assertEqual(tts.call_args.kwargs['personality'], identity.styles.current)
             return tts.call_args.args[0]
 
         self.assertIn("开朗", say("换成开朗模式"))
@@ -156,6 +157,11 @@ class BoardStyleTests(test_link.LocalGateway, unittest.TestCase):
         messages = request.call_args.args[0]["messages"]
         self.assertIn("当前性格是毒舌", messages[0]["content"])
         self.assertIn("口语", messages[0]["content"])
+        self.assertIn("熟悉度5分", say("查看熟悉度"))
+        self.assertIn("小林", say("这个性格叫我小林"))
+        self.assertTrue(say("早安").startswith("小林，"))
+        self.assertIn("今天", say("今天别怼我"))
+        self.assertIn("暂停玩笑", say("查看相处设置"))
         Identity(config).styles.select("害羞")
         self.assertIn("现在是害羞", say("你现在是什么性格"))
         request.assert_called_once()

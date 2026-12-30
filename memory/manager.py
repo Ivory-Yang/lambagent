@@ -2,11 +2,13 @@
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Optional
 
 from .database import Store
+from . import relationship
+from agent.styles import DEFAULT, HOME, memory_reply, mood
 from .extract import SECRET, PRIVATE, QUESTION, clean, extract
 
 
@@ -15,6 +17,14 @@ class Turn:
     reply: Optional[str] = None
     memories: tuple = ()
     keep: bool = False
+    social: Optional[relationship.Relationship] = None
+    kind: str = ""
+
+    def history_reply(self, answer):
+        # A locally added nickname need not go to the model on the next turn.
+        if self.social and self.social.address:
+            return answer.removeprefix(self.social.address + "，")
+        return answer
 
 
 NAME_QUERY = re.compile(r"(?:你(?:还)?(?:知道|记得|记不记得))?(?:我叫什么(?:名字|名)?|我叫啥(?:名字)?|"
@@ -56,6 +66,8 @@ def select(records, text):
     when = next((date.today()+timedelta(days=n) for word, n in DAYS.items()
                  if word in text and RECALL_TIME.search(text)), None)
     for record in records:
+        if record.kind in ("address", "boundary"):
+            continue
         value = record.value
         match = len(words & grams(FILLER.sub(" ", value)))
         if record.kind == "name":
@@ -92,14 +104,31 @@ class Memory:
         self.pending = None
         self.page = []
 
-    def prepare(self, text, history, *, spoken=False):
+    def advance(self):
+        # A failed reply, private input or management command must not earn a turn.
+        try:
+            with self.store.transaction() as db:
+                db.db.execute("UPDATE relationship SET turns=MIN(100,turns+1) WHERE id=1")
+        except (OSError, sqlite3.Error):
+            # Do not retry a model request merely because a counter could not be saved.
+            return False
+        return True
+
+    def prepare(self, text, history, *, spoken=False, personality=DEFAULT):
         try:
             with self.store.transaction() as db:
                 if self.revision is not None and self.revision != db.revision:
                     self.reset()
                     history.clear()
                 before = db.revision
-                turn = self._process(db, text.strip(), spoken)
+                turn = self._process(db, text.strip(), spoken, personality)
+                if turn.keep or turn.kind:
+                    topics = (text, *turn.memories, *(question for question, _ in history))
+                    social = relationship.read(db, db.records(), personality, topics)
+                    turn = replace(turn, social=social)
+                    if turn.kind:
+                        tone = personality if mood(text, history, social.profile()) == "normal" else "温柔"
+                        turn = replace(turn, reply=memory_reply(tone, turn.kind, turn.reply))
                 if db.revision != before:
                     self.reset()
                     history.clear()
@@ -124,7 +153,7 @@ class Memory:
         self.page = [r.id for r in entries]
         return Turn(("。" if spoken else "\n").join(rows) + ("。说“下一页”继续。" if entries else ""))
 
-    def _process(self, db, text, spoken):
+    def _process(self, db, text, spoken, personality):
         phrase = clean(text).rstrip("？?").strip()
         q = re.sub(r"[，,。！!？?\s]", "", phrase)
         records = db.records()
@@ -135,9 +164,12 @@ class Memory:
             return Turn("好，这句话不会保存。")
         if SECRET.search(text):
             return Turn("这句话可能包含隐私信息，我没有保存或发送。")
+        command = relationship.control(db, records, personality, text, spoken)
+        if command is not None:
+            return Turn(command)
         if NAME_QUERY.fullmatch(q):
             name = next((r.value for r in records if r.kind == "name"), None)
-            return Turn(f"你叫{name}呀。" if name else "我还不知道你的名字，你希望我怎么称呼你？")
+            return Turn(f"你叫{name}。", kind="recall") if name else Turn("我还不知道你的名字，你希望我怎么称呼你？")
         pref = PREF_QUERY.fullmatch(q)
         if pref or q in ("我有什么爱好", "我有什么喜好", "我有哪些喜好", "我有哪些爱好"):
             kind = "dislike" if pref and pref[1] in ("不喜欢", "讨厌") else "like"
@@ -150,14 +182,14 @@ class Memory:
             values = [v.split("是", 1)[1] if re.match(r"^(颜色|水果|饮料|食物|电影|歌曲|运动)是.", v)
                       else v for v in values]
             intro = "你不喜欢" if kind == "dislike" else "你喜欢"
-            return Turn(intro + "、".join(values[:5])[:100]+"。")
+            return Turn(intro + "、".join(values[:5])[:100]+"。", kind="recall")
         if PAST.fullmatch(q):
             day = next((date.today()+timedelta(days=i) for t, i in DAYS.items() if t in q), None)
             items = [r for r in records if r.kind in ("event", "topic") and
                      (day is None or day.isoformat() == r.day)]
             if not items:
                 return Turn("我还没记下那次聊的事情。")
-            return Turn("你当时说过「" + "」「".join(r.value for r in items[:3])[:100]+"」。")
+            return Turn("你当时说过「" + "」「".join(r.value for r in items[:3])[:100]+"」。", kind="recall")
         explicit = re.fullmatch(r"(?:/remember\s+|(?:请|帮我|请帮我|你要|请你)?(?:记住|记下|记一下))(.*)", phrase)
         if text.startswith(("/forget", "/memories", "/remember")) and not explicit:
             return Turn(HELP)
@@ -172,12 +204,23 @@ class Memory:
             if explicit or (all(f.kind in ("name", "like", "dislike") for f in facts)
                             and not QUESTION.search(text) and not re.search(r"帮我|给我|能不能|推荐|怎么样|聊聊|请你", text)):
                 if len(facts) == 1 and facts[0].kind == "name":
-                    return Turn(f"记住啦，以后我就叫你{facts[0].value}。")
+                    return Turn(f"你叫{facts[0].value}。", kind="save")
                 phrases = {"name": "你叫", "like": "你喜欢", "dislike": "你不喜欢"}
                 notes = [phrases[f.kind] + f.value if f.kind in phrases else f"你说「{f.value}」" for f in facts]
-                return Turn("记住啦，" + "，".join(notes)[:105]+"。")
+                return Turn("，".join(notes)[:105]+"。", kind="save")
         changed = {f.key for f in facts}
         context = select([r for r in records if r.key not in changed], text)
+        # Only follow up on explicit, recent plans. A plan is not a completed event.
+        if q in HOME:
+            context = ()
+            if relationship.read(db, records, personality).initiative:
+                for r in records:
+                    if (r.kind == "event" and r.day in {date.today().isoformat(),
+                            (date.today()-timedelta(days=1)).isoformat()}
+                            and re.search(r"打算|计划|准备|明天我要|今天我要", r.value)
+                            and not re.search(r"医院|生病|分手|去世|心理|病历|药|借钱|工资", r.value)):
+                        context = (f"{r.day} {r.label}",)
+                        break
         return Turn(memories=context, keep=True)
 
     def _manage(self, db, text, records, spoken):

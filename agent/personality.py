@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from agent.styles import Personalities
+from agent.styles import DEFAULT, STYLES, Personalities
 
 SETTINGS = Path(__file__).resolve().parents[1] / ".local" / "identity.json"
 NAME = r"[\u4e00-\u9fffA-Za-z0-9]{1,16}"
@@ -67,5 +67,8 @@ class Identity:
         if phrase == self.name:
             return self.greeting
         if phrase in ("你叫什么", "你叫什么名字", "你的名字是什么", "你叫啥", "你叫啥名字"):
+            style = self.styles.current
+            if style != DEFAULT:
+                return STYLES[style].introduce.format(name=self.name)
             return f"我叫{self.name}。"
         return None

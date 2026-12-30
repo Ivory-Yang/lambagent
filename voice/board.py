@@ -8,6 +8,8 @@ import wave
 
 from agent.provider import ModelError
 from voice.stt import BINARY
+from voice.tts import say_commands
+from agent.styles import DEFAULT
 
 MIME = "application/x-lamb-pcm16"
 RATE = 16000
@@ -30,7 +32,7 @@ def transcribe(pcm):
     return _run([str(BINARY), "--pcm"], pcm, 30).decode().strip()
 
 
-def synthesize(text):
+def synthesize(text, *, personality=DEFAULT):
     # Keep incoming microphone data in RAM. Only synthesized speech uses a temporary WAV.
     text = re.sub(r"[\[\]*#`]", "", text).strip()
     if not text:
@@ -40,8 +42,15 @@ def synthesize(text):
     try:
         with tempfile.TemporaryDirectory() as folder:
             name = str(Path(folder) / "reply.wav")
-            _run(["/usr/bin/say", "-v", "Tingting", "-r", "185", "-o", name,
-                  "--data-format=LEI16@16000"], (text + "\n").encode(), 12)
+            for command in say_commands(personality):
+                try:
+                    _run(command + ["-o", name, "--data-format=LEI16@16000"],
+                         (text + "\n").encode(), 12)
+                    break
+                except ModelError:
+                    continue
+            else:
+                raise ModelError("无法生成主板语音，请检查 Mac 中文音色。")
             with wave.open(name, "rb") as wav:
                 if wav.getparams()[:3] != (1, 2, RATE) or wav.getcomptype() != "NONE":
                     raise ModelError("合成音频格式无效。")

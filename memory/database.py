@@ -15,6 +15,8 @@ class Fact:
 
     @property
     def key(self):
+        if self.kind == "address":
+            return "address:" + self.value.split(" ", 1)[0]
         if self.kind == "name":
             return "name"
         group = "preference" if self.kind in ("like", "dislike") else self.kind
@@ -28,7 +30,7 @@ class Fact:
     @property
     def label(self):
         return {"name": "姓名", "like": "喜欢", "dislike": "不喜欢",
-                "event": "经历", "topic": "聊过"}[self.kind] + "：" + self.value
+                "event": "经历", "topic": "聊过", "address": "专属称呼", "boundary": "不拿这件事开玩笑"}[self.kind] + "：" + self.value
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,11 @@ class Store:
             # Invalidate short histories in other clients on correction/deletion.
             db.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, revision INTEGER)")
             db.execute("INSERT OR IGNORE INTO state VALUES (1,0)")
+            db.execute("""CREATE TABLE IF NOT EXISTS relationship (
+                id INTEGER PRIMARY KEY CHECK(id=1), turns INTEGER NOT NULL DEFAULT 0,
+                banter TEXT NOT NULL DEFAULT 'auto', quiet_day TEXT NOT NULL DEFAULT '',
+                initiative INTEGER NOT NULL DEFAULT 1)""")
+            db.execute("INSERT OR IGNORE INTO relationship(id) VALUES(1)")
             yield Ledger(db)
             db.commit()
         finally:
